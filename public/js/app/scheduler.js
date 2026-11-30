@@ -204,8 +204,10 @@ function glmPolicyForm() {
   var draft = glmPolicyDraft, accounts = schedulerState.candidates.filter(function(a) { return a.glmModelEligible; });
   if (!draft) return '';
   if (!draft.accounts) draft.accounts = {};
+  var lead = Number.isFinite(draft.flashLead) ? draft.flashLead : 5;
   return '<div class="schedule-guards"><h4>智谱 Coding Plan 模型</h4>'
-    + '<p class="schedule-help">按订阅选择模型映射。自动判断：周水位内用原模型；周用量高出工作水位 5 个百分点降级 Flash 保护额度；账号正在高速消耗（含自动判定与手动高速）时保持原映射，尽快烧完余量后用卡重置。降级 Flash / 原映射 为固定该账号的映射。额度耗尽或数据待确认时按 Flash 保护。</p>'
+    + '<p class="schedule-help">按订阅选择模型映射。自动判断：周水位内用原模型，周用量高出工作水位达到阈值后降级 Flash 保护额度；账号正在高速消耗（含自动判定与手动高速）时保持原映射，尽快烧完余量后用卡重置。降级 Flash / 原映射 为固定该账号的映射。额度耗尽或数据待确认时按 Flash 保护。</p>'
+    + '<label class="schedule-glm-lead" title="自动判断的降级触发点：周用量高出工作水位多少个百分点时切换 Flash。负值提前降级、更省周额度，正值延后降级、原模型用得更久">自动降级阈值：周用量高出工作水位 <input aria-label="自动降级阈值" type="number" min="-50" max="50" step="1" value="' + lead + '" onchange="setGLMLead(this.value)"> 个百分点时降级 Flash（-50～50）</label>'
     + '<div class="schedule-glm-choices">' + accounts.map(function(a) {
       var flash = (a.channels || []).some(function(ch) { return ch.glmFlash === true; });
       var choice = draft.accounts[a.name] || 'auto';
@@ -219,6 +221,10 @@ function setGLMChoice(name, choice) {
   if (!glmPolicyDraft.accounts) glmPolicyDraft.accounts = {};
   glmPolicyDraft.accounts[name] = choice;
 }
+function setGLMLead(value) {
+  var n = Number(value);
+  if (Number.isFinite(n)) glmPolicyDraft.flashLead = Math.max(-50, Math.min(50, n));
+}
 async function saveGLMPolicy() {
   if (schedulerBusy) return;
   schedulerBusy = true;
@@ -229,7 +235,7 @@ async function saveGLMPolicy() {
     Object.keys(glmPolicyDraft.accounts || {}).forEach(function(name) {
       if (names[name]) accounts[name] = glmPolicyDraft.accounts[name];
     });
-    schedulerState = await schedulerRequest('/glm-models', 'PUT', { accounts: accounts });
+    schedulerState = await schedulerRequest('/glm-models', 'PUT', { accounts: accounts, flashLead: glmPolicyDraft.flashLead });
     renderSchedulerDecisions(); renderSchedulerSummary();
     var push = schedulerState.lastPush || {};
     schedulerFeedback(push.synced ? '模型策略已同步，中转站执行 Flash 的渠道数为 ' + push.glm_flash_channels + '。' : '模型策略已保存，' + (push.message || '等待中转站同步。'), push.synced);

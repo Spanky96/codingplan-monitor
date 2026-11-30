@@ -137,5 +137,7 @@
 .schedule-glm-choices label>span { flex:1; min-width:0; }
 .schedule-glm-choices label em { font-style:normal; color:var(--warn,#b8860b); font-size:10px; white-space:nowrap; }
 .schedule-glm-choices select { width:110px; flex:none; margin:0; }
+.schedule-glm-lead { color:var(--text-mute); }
+.schedule-glm-lead input { width:70px; flex:none; margin:0; }
 #glmPolicyApplied { display:block; color:var(--text-mute); margin-top:8px; }
 .schedule-guards button { margin-top:12px; }

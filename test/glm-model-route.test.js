@@ -31,14 +31,19 @@ test('the console saves per-subscription mappings, legacy drafts and rejects bro
     t.mock.method(service, 'telemetry', async () => ({ smart_scheduler_version: 2, weight_sync_enabled: true, glm_flash_version: 1 }));
     t.mock.method(service, 'push', async () => ({ synced: true, glm_flash_channels: 1 }));
     const saved = await request('scheduler/glm-models', 'PUT', { accounts: { Plan: 'flash', Spare: 'original' } });
-    assert.deepEqual(saved.glmModelPolicy, { accounts: { Plan: 'flash' } }); // Spare is not a GLM coding plan.
+    assert.deepEqual(saved.glmModelPolicy, { accounts: { Plan: 'flash' }, flashLead: 5 }); // Spare is not a GLM coding plan.
     assert.match(saved.events[0].message, /降级 Flash 1 · 原映射 0/);
+    // The automatic trigger is adjustable; out-of-range values are rejected outright.
+    const tuned = await request('scheduler/glm-models', 'PUT', { accounts: {}, flashLead: 12 });
+    assert.deepEqual(tuned.glmModelPolicy, { accounts: { Plan: 'auto' }, flashLead: 12 });
+    const early = await request('scheduler/glm-models', 'PUT', { accounts: {}, flashLead: -50 });
+    assert.deepEqual(early.glmModelPolicy, { accounts: { Plan: 'auto' }, flashLead: -50 });
     // A console tab cached before the upgrade still submits the global shape.
     const legacy = await request('scheduler/glm-models', 'PUT', { mode: 'auto', flashAccounts: ['Plan', 'Spare'] });
-    assert.deepEqual(legacy.glmModelPolicy, { accounts: { Plan: 'flash' } });
+    assert.deepEqual(legacy.glmModelPolicy, { accounts: { Plan: 'flash' }, flashLead: 5 });
     const original = await request('scheduler/glm-models', 'PUT', { accounts: { Plan: 'original' } });
-    assert.deepEqual(original.glmModelPolicy, { accounts: { Plan: 'original' } });
-    for (const body of [{ accounts: { Plan: 'x' } }, { accounts: 'no' }, null]) {
+    assert.deepEqual(original.glmModelPolicy, { accounts: { Plan: 'original' }, flashLead: 5 });
+    for (const body of [{ accounts: { Plan: 'x' } }, { accounts: 'no' }, null, { accounts: {}, flashLead: 51 }, { accounts: {}, flashLead: 'abc' }]) {
         const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/scheduler/glm-models', {
             method: 'PUT', headers: { 'X-Auth-Password': process.env.ADMIN_PASSWORD, 'Content-Type': 'application/json' },
             body: body && JSON.stringify(body)

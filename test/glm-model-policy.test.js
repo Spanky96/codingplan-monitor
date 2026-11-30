@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { targets, validate, normalize, autoNames } = require('../src/scheduler/glm-model-policy');
+const { targets, validate, normalize, autoNames, LEAD_MIN, LEAD_MAX } = require('../src/scheduler/glm-model-policy');
 const now = Date.parse('2026-11-23T08:00:00+08:00'); // Monday at the start of a work week
 const accounts = [{name: 'managed'}, {name: 'unmanaged'}, {name: 'paid'}, {name: 'other', platform: 'minimax'}];
 const config = { enabled: true, staleAfterSeconds: 600, accounts: [{name:'managed',role:'primary'},{name:'paid',role:'paid'}] };
@@ -27,8 +27,8 @@ test('legacy global policies read back as the same per-subscription choices', ()
     assert.deepEqual(decisions(legacy('all'), 0, {config:{...config,enabled:false},plan:null}), {managed:true,unmanaged:true});
     assert.deepEqual(decisions(legacy('original'), 100), {managed:false,unmanaged:false});
     assert.deepEqual(decisions(legacy('auto',['unmanaged']), 15), {managed:true,unmanaged:true});
-    assert.deepEqual(normalize(legacy('all'), accounts, config), {accounts:{managed:'flash',unmanaged:'flash'}});
-    assert.deepEqual(normalize(undefined, accounts, config), {accounts:{managed:'auto',unmanaged:'auto'}});
+    assert.deepEqual(normalize(legacy('all'), accounts, config), {accounts:{managed:'flash',unmanaged:'flash'}, flashLead:5});
+    assert.deepEqual(normalize(undefined, accounts, config), {accounts:{managed:'auto',unmanaged:'auto'}, flashLead:5});
 });
 test('automatic Flash uses the account’s exact five-point lead, including without pool pressure', () => {
     for (const changes of [{}, {plan:null}, {config:{...config,enabled:false}}]) {
@@ -37,6 +37,34 @@ test('automatic Flash uses the account’s exact five-point lead, including with
         assert.equal(decisions(perAccount({}), 5, changes).managed, true);
         assert.equal(decisions(perAccount({}), 22, changes).managed, true);
     }
+});
+test('the automatic Flash trigger follows a manual threshold within -50 to +50 points', () => {
+    assert.equal(LEAD_MIN, -50);
+    assert.equal(LEAD_MAX, 50);
+    // At Monday 08:00 the work waterline is 0, so the lead equals this week's usage.
+    // A higher threshold keeps the original mapping past the old five-point mark.
+    assert.equal(decisions(perAccount({}), 9.9, {glmModelPolicy:{accounts:{},flashLead:10}}).managed, false);
+    assert.equal(decisions(perAccount({}), 10, {glmModelPolicy:{accounts:{},flashLead:10}}).managed, true);
+    // A negative threshold downgrades before the waterline is even reached.
+    assert.equal(decisions(perAccount({}), 0, {glmModelPolicy:{accounts:{},flashLead:-10}}).managed, true);
+    assert.equal(decisions(perAccount({}), 0, {glmModelPolicy:{accounts:{},flashLead:-50}}).managed, true);
+    // Pins and burns outrank the threshold, and the exhausted week still maps to Flash.
+    assert.equal(decisions(perAccount({managed:'original'}), 22, {glmModelPolicy:{accounts:{managed:'original'},flashLead:-50}}).managed, false);
+    assert.equal(decisions(perAccount({}), 100, {glmModelPolicy:{accounts:{},flashLead:50}}).managed, true);
+});
+test('normalize keeps a saved threshold and defaults to five points without one', () => {
+    assert.deepEqual(normalize({accounts:{}, flashLead:10}, accounts, config), {accounts:{managed:'auto',unmanaged:'auto'}, flashLead:10});
+    assert.deepEqual(normalize({accounts:{}, flashLead:'8'}, accounts, config), {accounts:{managed:'auto',unmanaged:'auto'}, flashLead:5});
+    assert.deepEqual(normalize({accounts:{}, flashLead:60}, accounts, config), {accounts:{managed:'auto',unmanaged:'auto'}, flashLead:50});
+});
+test('validate accepts the threshold only inside -50 to +50 and rounds to one decimal', () => {
+    assert.deepEqual(validate({accounts:{}, flashLead:10}, accounts, config), {accounts:{}, flashLead:10});
+    assert.deepEqual(validate({accounts:{}, flashLead:-50}, accounts, config), {accounts:{}, flashLead:-50});
+    assert.deepEqual(validate({accounts:{}, flashLead:50}, accounts, config), {accounts:{}, flashLead:50});
+    assert.deepEqual(validate({accounts:{}, flashLead:'-2.25'}, accounts, config), {accounts:{}, flashLead:-2.2});
+    assert.deepEqual(validate({accounts:{}, flashLead:null}, accounts, config), {accounts:{}, flashLead:5});
+    assert.deepEqual(validate({accounts:{}}, accounts, config), {accounts:{}, flashLead:5});
+    for (const bad of [50.5, -50.5, 'abc', NaN, Infinity]) assert.throws(()=>validate({accounts:{}, flashLead:bad},accounts,config));
 });
 test('an active burn keeps the original mapping, but only on a fresh plan while scheduling is on', () => {
     const manual = { generatedAt: now, rows: [{name:'managed', role:'primary', modeSource:'manual', effectiveMode:'burst'}] };
@@ -62,10 +90,10 @@ test('missing, expired and misattributed readings use Flash until a healthy samp
 });
 test('validate keeps per-subscription choices and still reads the cached global form', () => {
     assert.deepEqual(validate({accounts:{managed:'flash',unmanaged:'auto',paid:'flash',other:'original',missing:'flash'}},accounts,config),
-        {accounts:{managed:'flash'}});
-    assert.deepEqual(validate({accounts:{managed:'original',unmanaged:'original'}},accounts,config), {accounts:{managed:'original',unmanaged:'original'}});
-    assert.deepEqual(validate(legacy('auto',['unmanaged','unmanaged']),accounts,config), {accounts:{unmanaged:'flash'}});
-    assert.deepEqual(validate(legacy('all'),accounts,config), {accounts:{managed:'flash',unmanaged:'flash'}});
+        {accounts:{managed:'flash'}, flashLead:5});
+    assert.deepEqual(validate({accounts:{managed:'original',unmanaged:'original'}},accounts,config), {accounts:{managed:'original',unmanaged:'original'}, flashLead:5});
+    assert.deepEqual(validate(legacy('auto',['unmanaged','unmanaged']),accounts,config), {accounts:{unmanaged:'flash'}, flashLead:5});
+    assert.deepEqual(validate(legacy('all'),accounts,config), {accounts:{managed:'flash',unmanaged:'flash'}, flashLead:5});
     for (const input of [{accounts:{managed:'x'}}, {accounts:'no'}, {accounts:[]}, null])
         assert.throws(()=>validate(input,accounts,config));
 });
