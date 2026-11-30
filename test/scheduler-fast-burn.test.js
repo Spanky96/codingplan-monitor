@@ -68,13 +68,22 @@ test('upstream limits still halve a burn account, which then recovers one step a
     assert.equal(row(p, 'Burn').concurrency, 3);
 });
 
-test('an overdrawn card holder respects its 5h window and fast-burn forecast', () => {
+test('a far-ahead card holder drains on its own; without the card it keeps 5h protection', () => {
     const p = fixture();
     const r = row(p, 'Carrier');
-    assert.equal(r.effectiveMode, 'auto');
-    assert.equal(r.fast, false);
-    assert.equal(r.concurrency, 1);
-    assert.match(r.reasons.join(' '), /周用量超出/);
+    assert.equal(r.effectiveMode, 'burst');
+    assert.equal(r.accelerationDrain, true);
+    assert.equal(r.accelerationReason, 'reset-card');
+    assert.equal(r.fast, true);
+    assert.equal(r.concurrency, 4);
+    assert.match(r.modeReason, /超水位/);
+    // Losing the cards returns the holder to the protective hold.
+    p.accounts[1].resetCards.cards = [];
+    const held = row(p, 'Carrier');
+    assert.equal(held.effectiveMode, 'auto');
+    assert.equal(held.fast, false);
+    assert.equal(held.concurrency, 1);
+    assert.match(held.reasons.join(' '), /周用量超出/);
     p.previous = { Carrier: { cachedAt: NOW - 60000, shortUsed: 70, shortRatePerHour: 120, shortRateSamples: 3,
         shortResetAt: p.usage[1].data.limits[0].nextResetTime + 10000 } };
     const forecast = row(p, 'Carrier');

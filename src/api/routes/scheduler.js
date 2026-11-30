@@ -28,7 +28,9 @@ module.exports = function(app) {
                 s.glmModelPolicy = policy;
                 if (!s.controllerId) s.controllerId = require('crypto').randomUUID();
             });
-            store.event('glm-model', '智谱模型策略已保存：' + ({ all: '全部 Flash', auto: '自动降级', original: '原模型映射' })[policy.mode]);
+            const choices = Object.values(policy.accounts);
+            const count = c => choices.filter(x => x === c).length;
+            store.event('glm-model', '智谱模型策略已保存：自动 ' + count('auto') + ' · 降级 Flash ' + count('flash') + ' · 原映射 ' + count('original'));
             await service.push();
             res.json(service.status());
         } catch (e) { res.status(400).json({ error: e.message }); }

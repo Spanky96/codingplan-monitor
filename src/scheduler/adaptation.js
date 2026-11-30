@@ -18,6 +18,8 @@ function weeklyWaterline(resetAt, now) {
 }
 
 const FLASH_LEAD = 5;
+// One full working day ahead of the waterline (8h of the 40h work week).
+const DRAIN_LEAD = 20;
 
 function weeklyLead(week, now) {
     if (!week || !Number.isFinite(week.used) || week.used < 0 ||
@@ -59,13 +61,6 @@ function chooseMode({ policy, account, cards, short, week, shortFactor, old, liv
     const result = { effectiveMode: requested, modeSource: requested === 'auto' ? 'automatic' : 'manual', modeReason: '' };
     if (requested !== 'auto' || policy.role !== 'primary') return result;
     const hold = reason => ({ ...result, modeReason: reason });
-    if (!pace) return hold('缺少可信的周窗口，暂不自动加速');
-    if (pace.workAheadPct > 0) return hold('周用量超出工作水位 ' + Number(pace.workAheadPct.toFixed(1)) + ' 个百分点，降低分流权重');
-    const hours = (week.resetAt - now) / HOUR, elapsed = 168 - hours;
-    const meanRate = elapsed >= 1 ? week.used / elapsed : 0;
-    const remaining = Math.max(0, 100 - week.used);
-    const finishHours = meanRate > 0 ? remaining / meanRate : Infinity;
-    if (!recentDemand) return hold('近期无主力请求，保持均衡');
     const continuing = old.effectiveMode === 'burst' && old.modeSource === 'automatic';
     const accelerating = continuing && old.accelerationActive !== false;
     // A high percentage alone is not pressure when the remaining allowance can
@@ -84,7 +79,34 @@ function chooseMode({ policy, account, cards, short, week, shortFactor, old, liv
         return { ...result, effectiveMode: 'burst', accelerationReason: source, accelerationFactor: factor,
             accelerationActive: !blocked, modeReason: reason + (blocked ? '；' + blocked : '') };
     };
-
+    if (!pace) return hold('缺少可信的周窗口，暂不自动加速');
+    const hours = (week.resetAt - now) / HOUR, elapsed = 168 - hours;
+    const meanRate = elapsed >= 1 ? week.used / elapsed : 0;
+    const remaining = Math.max(0, 100 - week.used);
+    const finishHours = meanRate > 0 ? remaining / meanRate : Infinity;
+    // A holder far ahead of the waterline would otherwise let its surplus sit
+    // until the natural reset. With a weekly card it can burn the remainder at
+    // full speed and reset instead, handing the pool a fresh week early. This
+    // is the burn-to-reset lane: same card-backed rules, several may run at
+    // once, and the model policy keeps original mapping while it burns.
+    if (pace.workAheadPct > 0) {
+        let drain = null;
+        if (pace.workAheadPct >= DRAIN_LEAD && recentDemand && resetAllowed(policy, account)) {
+            const link = quotaLink(short, week);
+            const shortWait = link && !link.canFinishInCurrentShortWindow ? Math.max(0, (short.resetAt - now) / HOUR) : 0;
+            const finish = Math.max(shortWait, finishHours / 2);
+            const replenish = policy.replenishAt ? Date.parse(policy.replenishAt) : NaN;
+            const checked = (account.resetCards || {}).checkedAt;
+            if (cards.some(c => c.type === 'week') && checked && now - checked <= 15 * 60000 && checked <= now + 60000 &&
+                hours >= weekMinHours && !(replenish > now && replenish - now < (finish + weekMinHours) * HOUR) &&
+                cards.some(c => c.type === 'week' && c.expiresAt > now + finish * HOUR))
+                drain = { ...burst('周用量超水位 ' + Math.round(pace.workAheadPct) + ' 个百分点，有周卡，自动高速消耗后重置', 'reset-card'),
+                    accelerationDrain: true };
+        }
+        if (drain) return drain;
+        return hold('周用量超出工作水位 ' + Number(pace.workAheadPct.toFixed(1)) + ' 个百分点，降低分流权重');
+    }
+    if (!recentDemand) return hold('近期无主力请求，保持均衡');
     // Burning this week's surplus is independent of permission to spend a reset card.
     // Separate hysteresis keeps a previous card-backed burst from relaxing this trigger.
     const catchingUp = continuing && old.accelerationReason === 'surplus';
@@ -173,4 +195,4 @@ function chooseConcurrency({ policy, routes, short, shortFactor, old, live, now,
         plannedAt: now, shortProtection: protection, concurrencyReason: reason,
         concurrencyCeiling: ceiling, limited: !!live.limited };
 }
-module.exports = { concurrencyCeiling, resetAllowed, quotaLink, weeklyWaterline, weeklyLead, FLASH_LEAD, weeklyPace, chooseMode, chooseConcurrency };
+module.exports = { concurrencyCeiling, resetAllowed, quotaLink, weeklyWaterline, weeklyLead, FLASH_LEAD, DRAIN_LEAD, weeklyPace, chooseMode, chooseConcurrency };

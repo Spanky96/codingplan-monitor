@@ -2,19 +2,43 @@
 const { windowsOf } = require('./planner');
 const { accountType } = require('./account-types');
 const { weeklyLead, FLASH_LEAD } = require('./adaptation');
+const { fastBurn } = require('./priority');
 
-const original = { mode: 'original', flashAccounts: [] };
+const CHOICES = ['auto', 'flash', 'original'];
+// Per-subscription model mapping. A missing entry judges automatically; the
+// previous global policy shape converts on read until the next console save.
+const original = { accounts: {} };
+// A persisted plan older than this no longer proves an account is burning.
+const BURN_FRESH_MS = 300000;
 
 function eligible(account, config) {
     return (account.platform || 'glm') === 'glm' && accountType(config, account) !== 'paid';
 }
 
-function validate(settings, accounts, config) {
-    if (!settings || !['original', 'all', 'auto'].includes(settings.mode) || !Array.isArray(settings.flashAccounts))
-        throw new Error('请选择有效的智谱模型策略和账号');
-    const names = new Set(accounts.filter(a => eligible(a, config)).map(a => a.name));
-    if (settings.flashAccounts.some(name => !names.has(name))) throw new Error('固定 Flash 仅适用于当前智谱套餐账号');
-    return { mode: settings.mode, flashAccounts: [...new Set(settings.flashAccounts)] };
+// Resolve every eligible account to an explicit choice. Legacy input keeps the
+// same meaning: all-Flash, original mapping, or automatic with manual pins.
+function normalize(policy, accounts, config) {
+    const result = {};
+    accounts.filter(a => eligible(a, config)).forEach(a => {
+        const pinned = policy && policy.accounts && policy.accounts[a.name];
+        if (CHOICES.includes(pinned)) result[a.name] = pinned;
+        else if (policy && Array.isArray(policy.flashAccounts))
+            result[a.name] = policy.mode === 'all' || policy.flashAccounts.includes(a.name) ? 'flash'
+                : policy.mode === 'original' ? 'original' : 'auto';
+        else result[a.name] = 'auto';
+    });
+    return { accounts: result };
+}
+
+// A plan row that is actively spending its window to finish the week (a manual
+// burn or a card-backed acceleration) must keep the original mapping: Flash
+// barely moves the weekly meter, so a Flash-mapped burn would never reach the
+// reset it is burning towards. Stale or disabled plans carry no such evidence.
+function burning(state, name, now) {
+    const plan = state.plan;
+    if (!plan || !state.config.enabled || now - plan.generatedAt > BURN_FRESH_MS) return false;
+    const row = plan.rows.find(r => r.name === name);
+    return !!row && fastBurn(row, false);
 }
 
 function automatic(state, account, index, getUsage, now) {
@@ -27,14 +51,41 @@ function automatic(state, account, index, getUsage, now) {
 }
 
 function targets(state, accounts, getUsage, now) {
-    const settings = state.glmModelPolicy || original;
+    const settings = normalize(state.glmModelPolicy, accounts, state.config);
     const result = Object.create(null);
     accounts.forEach((a, i) => {
         if (!eligible(a, state.config)) return;
-        result[a.name] = settings.mode === 'all' || (settings.mode === 'auto' &&
-            (settings.flashAccounts.includes(a.name) || automatic(state, a, i, getUsage, now)));
+        const choice = settings.accounts[a.name] || 'auto';
+        result[a.name] = choice === 'flash' ||
+            (choice === 'auto' && !burning(state, a.name, now) && automatic(state, a, i, getUsage, now));
     });
     return result;
 }
 
-module.exports = { original, eligible, validate, targets };
+// Accounts that still judge by quota need fresh readings even when the
+// scheduler itself is off; pinned mappings never do. No policy means the
+// console never saved one, and nothing consumes those judgments yet.
+function autoNames(policy, accounts, config) {
+    if (!policy) return [];
+    const settings = normalize(policy, accounts, config);
+    return Object.keys(settings.accounts).filter(name => settings.accounts[name] === 'auto');
+}
+
+function validate(settings, accounts, config) {
+    if (!settings || typeof settings !== 'object') throw new Error('请为每个智谱套餐账号选择模型策略');
+    const globalShape = Array.isArray(settings.flashAccounts);
+    if (!globalShape && (!settings.accounts || typeof settings.accounts !== 'object' || Array.isArray(settings.accounts)))
+        throw new Error('请为每个智谱套餐账号选择模型策略');
+    // A console tab cached before this upgrade still submits the global policy.
+    const input = globalShape ? normalize(settings, accounts, config).accounts : settings.accounts;
+    const result = {};
+    accounts.filter(a => eligible(a, config)).forEach(a => {
+        const choice = input[a.name];
+        if (choice == null || choice === 'auto') return;
+        if (!CHOICES.includes(choice)) throw new Error('模型策略无效：' + a.name);
+        result[a.name] = choice;
+    });
+    return { accounts: result };
+}
+
+module.exports = { original, eligible, normalize, validate, targets, autoNames };

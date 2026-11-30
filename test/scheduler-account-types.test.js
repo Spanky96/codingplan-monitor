@@ -87,7 +87,7 @@ test('console saves across legacy orphans, an in-flight deletion and an old open
     assert.equal(after.removedAccountCount, 1);
     assert.deepEqual(after.config.accounts.map(p => p.name), ['Plan']);
     assert.deepEqual(after.config.accountTypes, { Plan: 'subscription', Mirror: 'paid' });
-    assert.deepEqual(after.glmModelPolicy, { mode: 'all', flashAccounts: ['Plan'] });
+    assert.deepEqual(after.glmModelPolicy, { accounts: { Plan: 'flash' } });
     await request('accounts/0', 'DELETE');
     assert.equal(store.read().config.enabled, false);
     assert.deepEqual(store.read().glmModelPolicy, { mode: 'all', flashAccounts: [] });

@@ -21,11 +21,32 @@ function withinBudget() {
     return p;
 }
 const row=p=>plan(p).rows[0];
-test('an overdrawn week cannot trigger card-backed acceleration or an early reset',()=>{
+test('a far-ahead card holder burns down to its weekly reset instead of waiting it out',()=>{
     const p=fixture(), r=row(p);
-    assert.equal(r.effectiveMode,'auto'); assert.equal(r.fast,false); assert.equal(r.concurrency,1);
-    assert.equal(r.reset,null); assert.ok(r.weeklyPace.projectedGapHours>48);
+    assert.equal(r.effectiveMode,'burst'); assert.equal(r.accelerationDrain,true);
+    assert.equal(r.accelerationReason,'reset-card'); assert.equal(r.fast,true);
+    assert.match(r.modeReason,/超水位/);
+    assert.equal(r.reset,null); assert.ok(r.concurrency>1);
+});
+test('a moderate lead keeps the protective hold without card-backed acceleration',()=>{
+    const p=fixture(); p.usage[0].data.limits[1].percentage=39;
+    const r=row(p);
+    assert.equal(r.effectiveMode,'auto'); assert.equal(r.fast,false);
+    assert.equal(r.accelerationDrain,undefined);
     assert.match(r.reasons.join(' '),/超出工作水位/);
+});
+test('drain needs usable cards, fresh inventory, demand and distance from the reset',()=>{
+    for (const change of [
+        p=>p.config.accounts[0].autoReset=false,
+        p=>p.accounts[0].resetCards.cards=[],
+        p=>p.accounts[0].resetCards.checkedAt=p.now-16*60000,
+        p=>p.telemetry.A.current=0,
+        p=>p.accounts[0].teamEdition=true,
+        p=>Object.assign(p.usage[0].data.limits[1],{percentage:96,nextResetTime:NOW+12*H}),
+        p=>p.config.accounts[0].replenishAt=new Date(NOW+8*H).toISOString(),
+        p=>p.accounts[0].resetCards.cards[0].expireTime=NOW+2*H
+    ]) { const p=fixture();change(p);const r=row(p);
+        assert.equal(r.effectiveMode,'auto'); assert.equal(r.accelerationDrain,undefined); }
 });
 test('manual low ceilings remain binding even during automatic acceleration',()=>{
     const p=withinBudget();p.config.accounts[0].maxConcurrency=1;assert.equal(row(p).concurrency,1);
@@ -72,7 +93,7 @@ test('near natural reset, upcoming replenishment and healthy weekly pace hold au
     for (const change of [
         p=>Object.assign(p.usage[0].data.limits[1],{percentage:96,nextResetTime:NOW+12*H}),
         p=>p.config.accounts[0].replenishAt=new Date(NOW+8*H).toISOString(),
-        p=>p.usage[0].data.limits[1].percentage=43]) {
+        p=>p.usage[0].data.limits[1].percentage=39]) {
         const p=fixture();change(p);assert.equal(row(p).effectiveMode,'auto');
     }
 });
@@ -91,8 +112,8 @@ test('surplus hysteresis releases when progress catches up and does not leak to 
     p.previous={A:row(p)};assert.equal(p.previous.A.accelerationReason,'surplus');
     p.usage[0].data.limits[1].percentage=14;assert.equal(row(p).effectiveMode,'burst');
     p.usage[0].data.limits[1].percentage=17;assert.equal(row(p).effectiveMode,'auto');
-    p.config.accounts[0].autoReset=true;p.usage[0].data.limits[1].percentage=56;
-    assert.equal(row(p).effectiveMode,'auto'); // 13pp ahead must not reuse card hysteresis.
+    p.config.accounts[0].autoReset=true;p.usage[0].data.limits[1].percentage=39;
+    assert.equal(row(p).effectiveMode,'auto'); // Below the drain lane, a card cannot force acceleration.
 });
 test('catch-up uses the visible work-time waterline and does not invent weekend deficits',()=>{
     assert.equal(weeklyWaterline(NOW+96*H,NOW),20);
@@ -176,7 +197,10 @@ test('glm1 waits for 5h recovery with weekly quota left, then burns the remainde
         short.percentage=0;short.nextResetTime=p.now+5*H;
         p.usage[0].cachedAt=p.now;p.accounts[0].resetCards.checkedAt=p.now;
         const resumed=row(p);
-        assert.equal(resumed.effectiveMode,mode);assert.notEqual(resumed.accelerationActive,false);
+        // A 60pp-ahead card holder now drains automatically instead of holding.
+        assert.equal(resumed.effectiveMode, mode === 'auto' ? 'burst' : mode);
+        assert.equal(resumed.accelerationDrain, mode === 'auto' ? true : undefined);
+        assert.notEqual(resumed.accelerationActive,false);
         assert.ok(resumed.weight>0);assert.equal(resumed.reset,null);
         p.previous={A:resumed};short.percentage=60;week.percentage=99;
         assert.equal(row(p).reset,null);

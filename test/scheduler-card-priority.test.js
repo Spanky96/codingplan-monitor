@@ -141,21 +141,22 @@ test('two overdrawn peers activate one healthy card carrier before it reaches 50
     assert.equal(plan(p).rows.some(r => r.accelerationReason === 'reset-card'), false);
 });
 
-test('a healthy carrier retains priority over an overdrawn card holder; limits and verification still apply', () => {
+test('a far-ahead holder drains on its own while the pooled catch-up carrier stays single', () => {
     const p = pressuredPool();
     p.config.accounts[2].autoReset = true;
     p.accounts[2].resetCards = structuredClone(p.accounts[0].resetCards);
-    const active = () => plan(p).rows.filter(r => r.accelerationReason === 'reset-card' && r.accelerationActive).map(r => r.name);
+    const active = () => plan(p).rows.filter(r => r.accelerationReason === 'reset-card' && r.accelerationActive).map(r => r.name).sort();
+    // Peer (32pp over the waterline with cards) burns down to its own reset;
+    // Card remains the single carrier elected for the pool's catch-up.
+    assert.deepEqual(active(), ['Card', 'Peer']);
+    assert.deepEqual(plan(p).rows.filter(r => r.accelerationDrain).map(r => r.name), ['Peer']);
+    // A paused drain (upstream limit) steps aside without touching the carrier.
+    p.telemetry.Peer.limited = true;
     assert.deepEqual(active(), ['Card']);
-    // A nearly spent 5h window cannot promote the overdrawn peer.
-    p.usage[2].data.limits[0].percentage = 99;
-    p.usage[2].data.limits[0].nextResetTime = NOW + 2 * H;
-    assert.deepEqual(active(), ['Card']);
-    p.telemetry.Card.limited = true;
-    assert.deepEqual(active(), []);
-    p.telemetry.Card.limited = false;
-    p.usage[2].data.limits[0].percentage = 40;
+    p.telemetry.Peer.limited = false;
     p.pendingResets = { Peer: { status: 'submitted' } };
     assert.equal(plan(p).rows.find(r => r.name === 'Peer').weight, 0);
-    assert.deepEqual(active(), []); // Only one known at-risk peer still contributes.
+    // With the verifying peer out of the pool only one at-risk account remains,
+    // so the catch-up promotion disappears along with the drain.
+    assert.deepEqual(active(), []);
 });

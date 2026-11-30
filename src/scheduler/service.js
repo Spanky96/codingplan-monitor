@@ -190,14 +190,14 @@ async function cycle({ preview = false } = {}) {
     if (running) return running;
     running = (async () => {
         let state = store.read();
-        if (!state.config.enabled && !preview && state.glmModelPolicy?.mode !== 'auto' && !Object.keys(state.pendingResets || {}).length) return null;
-        try { await telemetry(); } catch (e) { integrationError = e.message; }
         const accounts = readAccounts();
+        // Pinned model mappings need no readings; automatic ones judge per quota.
+        const autoAccounts = glmModels.autoNames(state.glmModelPolicy, accounts, state.config);
+        if (!state.config.enabled && !preview && !autoAccounts.length && !Object.keys(state.pendingResets || {}).length) return null;
+        try { await telemetry(); } catch (e) { integrationError = e.message; }
         const names = new Set(Object.keys(state.pendingResets || {}));
         if (preview || state.config.enabled) state.config.accounts.forEach(p => names.add(p.name));
-        if (state.glmModelPolicy?.mode === 'auto') {
-            accounts.filter(a => glmModels.eligible(a, state.config)).forEach(a => names.add(a.name));
-        }
+        autoAccounts.forEach(name => names.add(name));
         const checkInventory = state.config.enabled || preview;
         const jobs = accounts.map((a, i) => ({ a, i })).filter(j => names.has(j.a.name) || (checkInventory && supportsCardInventory(j.a, state.config)));
         // Only two official requests in flight; background operation does not depend on an open browser.
@@ -273,7 +273,7 @@ function status() {
             }
         });
     }
-    return { glmModelPolicy: state.glmModelPolicy || glmModels.original, tokenForecast: forecast.result(Date.now()), config: editableConfig(state.config, accounts), plan: state.plan || null, events: state.events, lastPush, integrationError,
+    return { glmModelPolicy: glmModels.normalize(state.glmModelPolicy, accounts, state.config), tokenForecast: forecast.result(Date.now()), config: editableConfig(state.config, accounts), plan: state.plan || null, events: state.events, lastPush, integrationError,
         appliedFallback, observedAt: snapshotAt, resetCards, channelCapacitySupported: !!(snapshot && snapshot.smart_channel_capacity_version >= 1),
         connected: !!snapshot && snapshot.smart_scheduler_version === 2 && Date.now() - snapshotAt < 90000,
         syncConfigured: !!config.schedulerSyncToken && config.relayEnabled,

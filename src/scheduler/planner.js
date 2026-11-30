@@ -160,10 +160,13 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
     // Prefer a usable short window, then a week close to depletion. A small lead
     // for the incumbent avoids switching carriers on every quota sample.
     const rank = ({ row, old }) => row.weeklyUsed + (old.accelerationReason === 'reset-card' ? 5 : 0);
-    candidates.sort((a, b) => Number(b.row.accelerationActive) - Number(a.row.accelerationActive)
+    // Burn-to-reset rows each empty their own surplus week and may all run at
+    // once; the catch-up path still elects a single carrier among its peers.
+    const chasing = candidates.filter(entry => !entry.row.accelerationDrain);
+    chasing.sort((a, b) => Number(b.row.accelerationActive) - Number(a.row.accelerationActive)
         || rank(b) - rank(a) || a.row.name.localeCompare(b.row.name));
-    const carrier = candidates[0];
-    for (const entry of candidates.slice(1)) {
+    const carrier = chasing[0];
+    for (const entry of chasing.slice(1)) {
         const r = entry.row;
         r.effectiveMode = 'auto';
         delete r.accelerationReason;
@@ -183,8 +186,9 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
             effectiveMode: row.accelerationActive === false ? 'auto' : row.effectiveMode, recentDemand: demandNow });
         // A deeply overdrawn week or a busy short window should not attract
         // concurrent spillover each time the higher-weight accounts fill up.
+        // A fast burn is exempt: it is spending the window on purpose.
         const lead = row.weeklyPace?.workAheadPct;
-        if (policy.mode === 'auto' && lead >= FLASH_LEAD && (lead >= 20 || short?.used >= 60 || allocation.shortProtection)) {
+        if (policy.mode === 'auto' && !fast && lead >= FLASH_LEAD && (lead >= 20 || short?.used >= 60 || allocation.shortProtection)) {
             allocation.concurrency = 1;
             allocation.concurrencyReason = '周额度超前，保留一个承接槽位';
         }

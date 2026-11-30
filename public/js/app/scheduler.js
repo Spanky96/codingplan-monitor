@@ -199,32 +199,37 @@ function schedulerChannel(i, id, value) {
   var p = schedulerPolicy(schedulerCandidates[i]); p.channelModes[id] = value;
   schedulerField(i, 'channelModes', p.channelModes);
 }
+var GLM_MODEL_CHOICES = [['auto', '自动判断'], ['flash', '降级 Flash'], ['original', '原映射']];
 function glmPolicyForm() {
   var draft = glmPolicyDraft, accounts = schedulerState.candidates.filter(function(a) { return a.glmModelEligible; });
   if (!draft) return '';
-  var options = [['original', '原模型映射'], ['all', '全部使用 Flash'], ['auto', '按额度自动降级']];
-  return '<div class="schedule-guards"><h4>智谱 Coding Plan 模型</h4><label>策略<select onchange="toggleGLMPolicyMode(this.value)">'
-    + options.map(function(o) { return '<option value="' + o[0] + '"' + (draft.mode === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')
-    + '</select></label><div id="glmPinnedAccounts"' + (draft.mode === 'auto' ? '' : ' hidden') + '><p class="schedule-help">勾选的账号固定使用 Flash。其余账号的周用量高出工作水位至少 5 个百分点时使用 Flash，低于门槛时按原模型映射调用。额度耗尽或周用量待确认时使用 Flash。</p>'
-    + accounts.map(function(a) { return '<label><input type="checkbox" value="' + esc(a.name) + '" onchange="togglePinnedGLM(this.value,this.checked)"' + (draft.flashAccounts.includes(a.name) ? ' checked' : '') + '>' + esc(schedulerName(a.name)) + '</label>'; }).join('')
-    + '</div><button class="btn-default" onclick="saveGLMPolicy()">应用模型策略</button><small id="glmPolicyApplied"></small></div>';
+  if (!draft.accounts) draft.accounts = {};
+  return '<div class="schedule-guards"><h4>智谱 Coding Plan 模型</h4>'
+    + '<p class="schedule-help">按订阅选择模型映射。自动判断：周水位内用原模型；周用量高出工作水位 5 个百分点降级 Flash 保护额度；账号正在高速消耗（含自动判定与手动高速）时保持原映射，尽快烧完余量后用卡重置。降级 Flash / 原映射 为固定该账号的映射。额度耗尽或数据待确认时按 Flash 保护。</p>'
+    + '<div class="schedule-glm-choices">' + accounts.map(function(a) {
+      var flash = (a.channels || []).some(function(ch) { return ch.glmFlash === true; });
+      var choice = draft.accounts[a.name] || 'auto';
+      return '<label><span>' + esc(schedulerName(a.name)) + (flash ? ' <em>Flash 生效中</em>' : '') + '</span><select aria-label="' + esc(schedulerName(a.name)) + ' 模型映射" onchange="setGLMChoice(this.dataset.name,this.value)" data-name="' + esc(a.name) + '">'
+        + GLM_MODEL_CHOICES.map(function(o) { return '<option value="' + o[0] + '"' + (choice === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')
+        + '</select></label>';
+    }).join('') + '</div>'
+    + '<button class="btn-default" onclick="saveGLMPolicy()">应用模型策略</button><small id="glmPolicyApplied"></small></div>';
 }
-function toggleGLMPolicyMode(mode) {
-  glmPolicyDraft.mode = mode;
-  document.getElementById('glmPinnedAccounts').hidden = mode !== 'auto';
-}
-function togglePinnedGLM(name, checked) {
-  glmPolicyDraft.flashAccounts = glmPolicyDraft.flashAccounts.filter(function(n) { return n !== name; });
-  if (checked) glmPolicyDraft.flashAccounts.push(name);
+function setGLMChoice(name, choice) {
+  if (!glmPolicyDraft.accounts) glmPolicyDraft.accounts = {};
+  glmPolicyDraft.accounts[name] = choice;
 }
 async function saveGLMPolicy() {
   if (schedulerBusy) return;
   schedulerBusy = true;
   try {
-    var policy = { mode: glmPolicyDraft.mode, flashAccounts: glmPolicyDraft.flashAccounts.filter(function(name) {
-      return schedulerState.candidates.some(function(a) { return a.glmModelEligible && a.name === name; });
-    }) };
-    schedulerState = await schedulerRequest('/glm-models', 'PUT', policy);
+    var names = {};
+    schedulerState.candidates.forEach(function(a) { if (a.glmModelEligible) names[a.name] = true; });
+    var accounts = {};
+    Object.keys(glmPolicyDraft.accounts || {}).forEach(function(name) {
+      if (names[name]) accounts[name] = glmPolicyDraft.accounts[name];
+    });
+    schedulerState = await schedulerRequest('/glm-models', 'PUT', { accounts: accounts });
     renderSchedulerDecisions(); renderSchedulerSummary();
     var push = schedulerState.lastPush || {};
     schedulerFeedback(push.synced ? '模型策略已同步，中转站执行 Flash 的渠道数为 ' + push.glm_flash_channels + '。' : '模型策略已保存，' + (push.message || '等待中转站同步。'), push.synced);

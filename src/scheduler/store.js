@@ -35,13 +35,24 @@ function pruneRemoved(accounts) {
     const live = new Set(accounts.map(a => a.name));
     const selected = config.accounts.filter(p => live.has(p.name));
     const removedTypes = Object.keys(config.accountTypes || {}).filter(name => !live.has(name));
-    const pins = state.glmModelPolicy?.flashAccounts || [];
-    const remainingPins = pins.filter(name => live.has(name));
-    if (selected.length === config.accounts.length && !removedTypes.length && pins.length === remainingPins.length) return false;
+    // Both policy shapes prune; the legacy one survives until the next save.
+    const policy = state.glmModelPolicy;
+    let pruned = 0;
+    if (policy && policy.accounts && typeof policy.accounts === 'object') {
+        Object.keys(policy.accounts).forEach(name => {
+            if (!live.has(name)) { delete policy.accounts[name]; pruned++; }
+        });
+    }
+    let remainingPins = [];
+    if (policy && Array.isArray(policy.flashAccounts)) {
+        remainingPins = policy.flashAccounts.filter(name => live.has(name));
+        pruned += policy.flashAccounts.length - remainingPins.length;
+    }
+    if (selected.length === config.accounts.length && !removedTypes.length && !pruned) return false;
     if (config.accounts.length && !selected.length) config.enabled = false;
     config.accounts = selected;
     removedTypes.forEach(name => { delete config.accountTypes[name]; });
-    if (state.glmModelPolicy) state.glmModelPolicy.flashAccounts = remainingPins;
+    if (policy && Array.isArray(policy.flashAccounts)) policy.flashAccounts = remainingPins;
     write(state);
     return true;
 }

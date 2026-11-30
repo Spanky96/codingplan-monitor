@@ -3,11 +3,12 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 function context() {
     const c={Date,localStorage:{getItem:()=>null},setInterval:()=>{},isAdmin:()=>true,
-        FEATURES:{relayEnabled:true},esc:String,getAccMaxPct:a=>a.used||0};
+        FEATURES:{relayEnabled:true},esc:String,getAccMaxPct:a=>a.used||0,displayName:a=>a.name,
+        _privacyMode:false,schedulerFeedback:()=>{},document:{getElementById:()=>null}};
     vm.createContext(c);
     for(const name of ['glm-model','scheduler']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/js/app/'+name+'.js'),'utf8'),c);
     c.schedulerState={config:{enabled:true,allowPaid:true,allowDilution:true,accounts:[{name:'A',role:'primary',mode:'auto'}]},
-        plan:{generatedAt:Date.now(),summary:{active:1,capacity:2},rows:[{name:'A',effectiveMode:'burst',state:'protecting'}]},
+        candidates:[],plan:{generatedAt:Date.now(),summary:{active:1,capacity:2},rows:[{name:'A',effectiveMode:'burst',state:'protecting'}]},
         observedAt:Date.now(),appliedFallback:{paid:false,dilution:false},resetCards:{total:3,week:2,fiveHour:1,checkedAccounts:2,accounts:3}};
     return c;
 }
@@ -87,6 +88,28 @@ test('weekly bar textures only the pre-today accumulation; today’s share stays
     const dead = c.renderLimitRow({ ...l, percentage: 100 }, { ...d, to: 100 });
     assert.doesNotMatch(dead, /seg-charge/); assert.match(dead, /fill-exhausted/); assert.match(dead, /seg-past/);
     assert.doesNotMatch(c.renderLimitRow({ ...l, unit: 3, percentage: 100 }, d), /seg-charge/);
+});
+
+test('model policy renders one mapping choice per subscription and records the picked value', () => {
+    const c = context();
+    c.schedulerCandidates = [
+        { name: 'A', platform: 'glm', glmModelEligible: true, channels: [{ glmFlash: true }, { glmFlash: false }] },
+        { name: 'B', platform: 'glm', glmModelEligible: true, channels: [] },
+        { name: 'Paid', platform: 'glm', glmModelEligible: false, channels: [] }
+    ];
+    c.accountsData = c.schedulerCandidates.map((a, index) => ({ ...a, index }));
+    c.schedulerState.candidates = c.schedulerCandidates;
+    c.glmPolicyDraft = { accounts: { B: 'original' } };
+    const html = c.glmPolicyForm();
+    assert.match(html, /自动判断/);
+    assert.match(html, /降级 Flash/);
+    assert.match(html, /原映射/);
+    assert.match(html, /Flash 生效中/);
+    assert.match(html, /selected>原映射/);            // B keeps its pinned choice
+    assert.doesNotMatch(html, /Paid/);                 // ineligible accounts stay out
+    c.setGLMChoice('A', 'flash');
+    assert.equal(c.glmPolicyDraft.accounts.A, 'flash');
+    assert.equal(c.glmPolicyDraft.accounts.B, 'original');
 });
 
 test('changing an account type keeps deselected accounts out and respects mixed and paused channels', () => {
