@@ -336,6 +336,12 @@ function relayWindowReading(windowData, platform) {
   };
 }
 
+function relayWeeklyWaterline(windowData) {
+  var reset = relayWindowReset(windowData);
+  if (windowData.key !== 'seven_day' || windowData.expired === true || !Number.isFinite(reset) || reset <= Date.now()) return -1;
+  return glmTheoPct(reset, GLM_PERIOD_WEEK_MS);
+}
+
 function relayMaxPct(item) {
   return relayWindows(item).reduce(function(max, windowData) {
     var pct = relayWindowReading(windowData, relayPlatform(item)).pct;
@@ -352,12 +358,14 @@ function relayQuotaHTML(item, isList) {
   function primaryHTML(windowData) {
     var reading = relayWindowReading(windowData, platform);
     var value = reading.pct === null ? '—' : '已用 ' + reading.pct + '%';
-    if (isList) return renderRing({ ...reading, exactPercent: true, segments: RELAY_BAR_SEGMENTS,
+    var theoPct = relayWeeklyWaterline(windowData);
+    if (isList) return renderRing({ ...reading, exactPercent: true, segments: RELAY_BAR_SEGMENTS, theoPct: theoPct,
       title: [reading.label, value, reading.requests, reading.reset].filter(Boolean).join(' · '), caption: reading.reset, value: reading.requests });
     var caption = [reading.reset, reading.requests].filter(Boolean).join(' · ');
+    var tension = theoPct >= 0 ? renderUsageTension(reading.pct, theoPct) : '';
     return '<div class="limit-row"><div class="limit-label"><span class="limit-name">' + esc(reading.label)
-      + '</span><span class="limit-value">' + value + '</span></div>' + renderSegmentedUsageBar(reading.pct, RELAY_BAR_SEGMENTS)
-      + (caption ? '<div class="relay-quota-caption">' + esc(caption) + '</div>' : '') + '</div>';
+      + '</span><span class="limit-value">' + value + '</span></div>' + renderSegmentedUsageBar(reading.pct, RELAY_BAR_SEGMENTS, { theoPct: theoPct })
+      + tension + (caption ? '<div class="relay-quota-caption">' + esc(caption) + '</div>' : '') + '</div>';
   }
   var extra = windows.filter(function(windowData) { return RELAY_PRIMARY_WINDOWS.indexOf(windowData.key) < 0; }).map(function(windowData) {
     var reading = relayWindowReading(windowData, platform);
@@ -380,23 +388,35 @@ function relayUsageStatus(item) {
   return { label: '暂无用量', css: 'status-warn' };
 }
 
+function relayPlatformTag(platform) {
+  return platform === 'openai' ? platformTag(platform)
+    : '<span class="platform-tag relay-platform">' + esc(relayPlatformLabel(platform)) + '</span>';
+}
+
 function relayTelemetryBadges(item) {
-  if (!canViewRelaySubscriptionTelemetry()) return '';
+  if (!canViewRelaySubscriptionTelemetry()) return { dispatch: '', tokens: '' };
   var snapshot = relayTelemetryFor(item.key) || {};
   var weight = snapshot.weight == null ? '—' : snapshot.weight;
   var priority = snapshot.priority == null ? '—' : snapshot.priority;
-  return '<div class="relay-telemetry">' + renderRelayCapacityBadge(snapshot.capacity) + relayAccountTokenBadgeHTML(snapshot.tokens)
-    + '<span class="relay-metric">权重 ' + weight + '</span>'
-    + '<span class="relay-metric" title="数字越小越优先">优先级 ' + priority + '</span></div>';
+  return {
+    dispatch: '<span class="relay-metric">权重 ' + weight + '</span>' + renderRelayCapacityBadge(snapshot.capacity)
+      + '<span class="relay-metric" title="数字越小越优先">优先级 ' + priority + '</span>',
+    tokens: relayAccountTokenBadgeHTML(snapshot.tokens)
+  };
+}
+
+function renderRelayPlanBadge(item) {
+  return isAdmin() && item.platform === 'openai' && typeof item.planLabel === 'string' && item.planLabel
+    ? '<span class="plan-badge" title="登记的订阅档位">' + esc(item.planLabel) + '</span>' : '';
 }
 
 function renderRelayUsageRow(row, isList) {
   var item = row.item;
   var name = '<h3>' + esc(row.name) + '</h3>';
-  var platform = '<span class="platform-tag relay-platform">' + esc(relayPlatformLabel(row.platform)) + '</span>';
+  var platform = relayPlatformTag(row.platform);
   var status = relayUsageStatus(item);
   var statusHTML = '<span class="card-status ' + status.css + '">' + status.label + '</span>';
-  var source = '<span class="relay-quota-caption">Sub2API</span>';
+  var source = renderRelayPlanBadge(item) + '<span class="relay-quota-caption">Sub2API</span>';
   var body = relayQuotaHTML(item, isList);
   var observedAt = relayWindows(item).reduce(function(latest, windowData) {
     return Number.isFinite(windowData.observedAt) ? Math.max(latest, windowData.observedAt) : latest;
@@ -407,17 +427,19 @@ function renderRelayUsageRow(row, isList) {
   var key = ' data-relay-key="' + esc(item.key) + '"';
   var pending = relayCardRefreshes.has(item.key);
   var refresh = isAdmin() ? '<button type="button" class="card-refresh relay-usage-refresh' + (pending ? ' spinning' : '')
-    + '" aria-label="刷新中转站订阅" title="刷新中转站订阅" onclick="refreshRelaySubscription(this.dataset.key)" data-key="' + esc(item.key)
+    + (isList ? ' list-row-refresh' : '') + '" aria-label="刷新中转站订阅" title="刷新" onclick="refreshRelaySubscription(this.dataset.key)" data-key="' + esc(item.key)
     + '"' + (pending ? ' disabled aria-busy="true"' : '') + '>&#x21bb;</button>' : '';
   var detail = '<button type="button" class="detail-btn" onclick="openRelaySubscriptionDetail(this.dataset.key)" data-key="' + esc(item.key) + '">详情</button>';
   if (isList) {
     return '<article class="list-row relay-usage"' + key + '><div class="list-row-left"><div class="list-row-title">' + platform + name
-      + '</div><div class="list-row-status">' + statusHTML + source + '</div></div><div class="relay-list-body">' + body + '</div>'
-      + '<div class="list-row-right">' + badges + '<div class="relay-row-actions">' + time + detail + refresh + '</div></div></article>';
+      + '</div><div class="list-row-status">' + statusHTML + badges.tokens + '</div></div><div class="relay-list-body">' + body + '</div>'
+      + '<div class="list-row-right"><div class="list-row-meta">' + badges.dispatch + '</div>'
+      + '<div class="relay-row-actions">' + source + time + detail + '</div></div>' + refresh + '</article>';
   }
+  var meta = badges.dispatch ? '<div class="card-title-row relay-telemetry">' + badges.dispatch + '</div>' : '';
   return '<article class="card relay-usage"' + key + '><div class="card-header"><div class="card-header-left"><div class="card-title-row">'
-    + platform + name + '</div>' + source + '</div><div class="card-header-right">' + statusHTML + refresh + '</div></div>'
-    + '<div class="card-body">' + body + '</div><div class="card-footer"><div class="card-footer-left">' + badges + time + '</div>' + detail + '</div></article>';
+    + platform + name + '</div>' + meta + '</div>' + renderCardStatusStack(refresh, statusHTML, badges.tokens) + '</div>'
+    + '<div class="card-body">' + body + '</div><div class="card-footer"><div class="card-footer-left">' + source + time + '</div>' + detail + '</div></article>';
 }
 
 function openRelaySubscriptionDetail(key) {
@@ -444,10 +466,12 @@ function syncRelaySubscriptionDetail() {
   }
   var status = relayUsageStatus(row.item);
   title.textContent = row.name;
-  var platform = '<span class="platform-tag relay-platform">' + esc(relayPlatformLabel(row.platform)) + '</span>';
+  var platform = relayPlatformTag(row.platform);
+  var badges = relayTelemetryBadges(row.item);
   body.innerHTML = '<div class="relay-detail"><div class="relay-detail-source">' + platform
     + '<span class="relay-quota-caption">Sub2API · 只读监控</span><span class="card-status ' + status.css + '">' + status.label + '</span></div>'
     + '<section class="info-section"><h3 class="info-section-title">额度与重置</h3>' + relayQuotaHTML(row.item, false) + '</section>'
     + (canViewRelaySubscriptionTelemetry() ? '<section class="info-section"><h3 class="info-section-title">调度与今日 Token</h3>'
-      + relayTelemetryBadges(row.item) + relayAccountTokenDetailHTML((relayTelemetryFor(row.item.key) || {}).tokens) + '</section>' : '') + '</div>';
+      + '<div class="relay-telemetry">' + badges.dispatch + badges.tokens + '</div>'
+      + relayAccountTokenDetailHTML((relayTelemetryFor(row.item.key) || {}).tokens) + '</section>' : '') + '</div>';
 }

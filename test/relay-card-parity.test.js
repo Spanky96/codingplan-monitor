@@ -62,7 +62,7 @@ function harness({ admin = true, enabled = true, subscriptions = [], localItems 
         }
     });
     const dir = join(__dirname, '../public/js/app');
-    for (const name of ['core', 'platform-helpers', 'relay-subscriptions', 'cards', 'modals', 'capacity', 'account-tokens', 'data']) {
+    for (const name of ['core', 'glm-model', 'platform-helpers', 'relay-subscriptions', 'cards', 'modals', 'capacity', 'account-tokens', 'data']) {
         const filename = join(dir, name + '.js');
         vm.runInContext(readFileSync(filename, 'utf8'), ui, { filename });
     }
@@ -100,10 +100,32 @@ test('relay cards use measured zero, unknown or expired windows, segmented overa
     assert.match(card(html, 'r_active'), /Flash · 每日[^]*?5%[^]*?调用 0 \/ 40/);
     assert.match(card(html, 'r_expired'), /5 小时[^]*?—[^]*?已到重置时间[^]*?7 天[^]*?42\.5%/);
     assert.match(card(html, 'r_missing'), /5 小时[^]*?—[^]*?7 天[^]*?—/);
-    assert.doesNotMatch(html(), /99%|调用 22|缓存|理论|续期/);
+    assert.doesNotMatch(html(), /99%|调用 22|缓存|续期/);
     ui.setViewMode('list');
     assert.match(card(html, 'r_active'), /class="list-rings"[^]*?--pct:100[^]*?142\.5%/);
     assert.match(card(html, 'r_expired'), /class="rc-pct">—/);
+});
+
+test('OpenAI logo, capacity and refresh share native card positions, with a 7-day reference line', async () => {
+    const valid = sample('r_native', [window('five_hour', 10), window('seven_day', 40)], { planLabel: 'Pro $100' });
+    const elapsed = sample('r_expired', [window('seven_day', 88, '2026-12-01T11:00:00Z')]);
+    const { ui, html } = harness({ subscriptions: [valid, elapsed], routes: {
+        [base + '/telemetry']: () => response({ items: [{ key: valid.key, capacity: { current: 1, total: 10, enabled: true }, weight: 2, priority: 3 }] })
+    } });
+    await turn();
+    const block = card(html, valid.key);
+    assert.match(block, /card-header-left[^]*\/logo\/openai\.svg[^]*cap-pill[^]*card-header-right[^]*relay-usage-refresh[^]*card-status-stack[^]*card-status/);
+    assert.doesNotMatch(block.split('card-footer')[1], /cap-pill|relay-usage-refresh/);
+    assert.match(block, /class="card-footer-left"><span class="plan-badge"[^>]*>Pro \$100/);
+    const reference = ui.glmTheoPct(tomorrow, 7 * 86400000);
+    assert.equal((block.match(/class="theo-marker"/g) || []).length, 1);
+    assert.ok(block.includes('left:' + reference + '%'));
+    assert.match(block, /理论 \d+%/);
+    assert.doesNotMatch(card(html, elapsed.key), /theo-marker|理论/);
+    ui.setViewMode('list');
+    const list = card(html, valid.key);
+    assert.match(list, /ring-theo/);
+    assert.match(list, /list-row-right[^]*cap-pill[^]*<\/div><button[^>]+list-row-refresh/);
 });
 
 test('scoped refresh spins only the target, posts its opaque key, and rejects mismatched items', async () => {

@@ -323,6 +323,8 @@
     :root.dark .pt-light-only { display: none; }
     :root:not(.dark) .pt-dark-only { display: none; }
     .platform-glm { background: rgba(14,165,233,.16); color: #0369a1; border: 1px solid rgba(14,165,233,.3); }
+    .platform-openai { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-bd); }
+    :root.dark .platform-openai .pt-logo { filter: brightness(1.8) saturate(.7); }
     .platform-yescode { background: rgba(22,163,74,.16); color: #15803d; border: 1px solid rgba(22,163,74,.3); }
     .platform-huoli { background: rgba(217,119,6,.16); color: #b45309; border: 1px solid rgba(217,119,6,.3); }
     .platform-sub2api { background: rgba(217,119,6,.16); color: #b45309; border: 1px solid rgba(217,119,6,.3); }
@@ -362,7 +364,7 @@
     .relay-window-list { list-style: none; padding: 0; margin: 0; color: var(--text-soft); font-size: 13px; line-height: 1.6; }
     .relay-window-list strong { color: var(--text); font-variant-numeric: tabular-nums; }
     .relay-list-body { flex: 1; min-width: 0; }
-    .list-row.relay-usage { padding-right: 18px; cursor: default; }
+    .list-row.relay-usage { cursor: default; }
     .relay-usage .list-row-status { flex-wrap: wrap; }
     .relay-usage .list-row-right { max-width: min(42%, 270px); }
     .relay-usage .list-rings { margin-bottom: 4px; }
@@ -381,6 +383,11 @@
     .relay-source-options { flex-wrap: wrap; }
     .relay-directory-search input { min-width: 0; }
     .relay-directory-search button { flex-shrink: 0; }
+    .acct-actions .relay-plan-select { width: auto; max-width: 100%; padding: 4px 6px; font-size: 12px; }
+    @media (max-width: 560px) {
+      .relay-management .acct-item { align-items: stretch; flex-direction: column; gap: 8px; }
+      .relay-management .acct-actions { flex-wrap: wrap; margin-left: 0; }
+    }
 
     .limit-row { margin-bottom: 14px; }
     .limit-row:last-child { margin-bottom: 0; }
@@ -951,11 +958,11 @@
   <script src="js/app/core.js?v=20261201-session-view"></script>
   <script src="js/app/theme.js?v=20261116-comparison"></script>
   <script src="js/app/glm-model.js?v=20261127-waterline"></script>
-  <script src="js/app/platform-helpers.js?v=20261201-relay-parity"></script>
+  <script src="js/app/platform-helpers.js?v=20261201-relay-header"></script>
   <script src="js/app/status.js?v=20261120-tooltip"></script>
-  <script src="js/app/relay-subscriptions.js?v=20261201-relay-parity"></script>
-  <script src="js/app/relay-import.js?v=20261201-relay-visibility"></script>
-  <script src="js/app/cards.js?v=20261201-relay-parity"></script>
+  <script src="js/app/relay-subscriptions.js?v=20261201-relay-header"></script>
+  <script src="js/app/relay-import.js?v=20261201-relay-header"></script>
+  <script src="js/app/cards.js?v=20261201-relay-header"></script>
   <script src="js/app/detail.js"></script>
   <script src="js/app/keys.js"></script>
   <script src="js/app/accounts.js?v=20261201-relay-subscriptions"></script>

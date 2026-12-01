@@ -1,6 +1,10 @@
 function cardHeaderStatus(button, name, status) {
+      return renderCardStatusStack(button, status, accountTokenBadgeHTML(name));
+    }
+
+    function renderCardStatusStack(button, status, tokenBadge) {
       return '<div class="card-header-right">' + button + '<div class="card-status-stack">'
-        + status + accountTokenBadgeHTML(name) + '</div></div>';
+        + status + tokenBadge + '</div></div>';
     }
 // ============ 账号卡片(按平台分派渲染)============
     function accountPlatformTagHTML(acc, i) {

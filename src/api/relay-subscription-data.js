@@ -8,6 +8,15 @@ const WINDOW_KEYS = Object.freeze([
 const MAX_NAME_LENGTH = 256;
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const RELAY_KEY = /^relay-[0-9a-f-]{36}$/;
+const OPENAI_PLAN_LABELS = Object.freeze({ prolite: 'Pro $100', pro: 'Pro $200', promax: 'Pro $500' });
+
+function registeredPlanLabel(planType) {
+    return typeof planType === 'string' && Object.hasOwn(OPENAI_PLAN_LABELS, planType) ? OPENAI_PLAN_LABELS[planType] : undefined;
+}
+
+function supportsRegisteredPlan(account) {
+    return account.platform === 'openai' && account.type === 'oauth';
+}
 
 function isId(value) {
     return Number.isSafeInteger(value) && value > 0;
@@ -34,7 +43,8 @@ function importRecord(row) {
     const metadata = accountMetadata(row);
     if (!metadata || typeof row.isPublic !== 'boolean' || !isSubscriptionKey(row.key)
         || typeof row.relay !== 'string' || !/^[a-f0-9]{64}$/.test(row.relay)) return null;
-    return { ...metadata, key: row.key, relay: row.relay, isPublic: row.isPublic };
+    const planType = supportsRegisteredPlan(metadata) && registeredPlanLabel(row.planType) ? row.planType : undefined;
+    return { ...metadata, key: row.key, relay: row.relay, isPublic: row.isPublic, ...(planType && { planType }) };
 }
 
 function quotaWindow(key, window, platform) {
@@ -53,4 +63,4 @@ function quotaWindows(usage, platform) {
     return WINDOW_KEYS.map(key => quotaWindow(key, usage[key], platform)).filter(Boolean);
 }
 
-module.exports = { isId, isSubscriptionKey, accountMetadata, importRecord, quotaWindows };
+module.exports = { isId, isSubscriptionKey, accountMetadata, importRecord, quotaWindows, registeredPlanLabel, supportsRegisteredPlan, OPENAI_PLAN_LABELS };

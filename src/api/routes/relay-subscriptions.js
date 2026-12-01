@@ -4,7 +4,7 @@ const express = require('express');
 const config = require('../../config');
 const { checkAuth, isAuthed } = require('../auth');
 const privacy = require('../privacy');
-const { isId, isSubscriptionKey } = require('../relay-subscription-data');
+const { isId, isSubscriptionKey, registeredPlanLabel, OPENAI_PLAN_LABELS } = require('../relay-subscription-data');
 const { createSubscriptionStore } = require('../relay-subscription-store');
 const { createRelaySubscriptionClient, RelayRequestError, PAGE_SIZE } = require('../relay-subscription-client');
 const { createSubscriptionUsage } = require('../relay-subscription-usage');
@@ -24,8 +24,16 @@ function subscriptionId(raw) {
     return /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
 }
 
-function adminRecord({ id, name, platform, type, isPublic }) {
-    return { id, name, platform, type, isPublic };
+function adminRecord({ id, name, platform, type, isPublic, planType }) {
+    return { id, name, platform, type, isPublic, ...(planType && { planType }) };
+}
+
+function settingsPatch(body) {
+    if (!body || !Object.keys(body).length || Object.keys(body).some(key => key !== 'planType' && key !== 'isPublic')) return null;
+    const { isPublic, planType } = body;
+    if (isPublic !== undefined && typeof isPublic !== 'boolean') return null;
+    if (planType !== undefined && planType !== null && !registeredPlanLabel(planType)) return null;
+    return body;
 }
 
 function dashboardRecords(rows, readings, { admin, masked }) {
@@ -34,10 +42,12 @@ function dashboardRecords(rows, readings, { admin, masked }) {
         const count = (aliases.get(row.platform) || 0) + 1;
         aliases.set(row.platform, count);
         const label = privacy.platformLabel(row.platform, row.platform);
+        const planLabel = admin ? registeredPlanLabel(row.planType) : undefined;
         return {
             key: row.key, source: 'relay', name: masked ? label + count : row.name,
             platform: row.platform, type: row.type, ...readings.get(row.key),
-            ...(admin ? { isPublic: row.isPublic } : {}), ...(masked ? { privacyMasked: true } : {})
+            ...(admin ? { isPublic: row.isPublic } : {}), ...(masked ? { privacyMasked: true } : {}),
+            ...(planLabel && { planLabel })
         };
     });
 }
@@ -84,7 +94,10 @@ function registerManager(app, store, client, usage) {
     }));
 
     app.get(SUBSCRIPTIONS_ROUTE, adminMiddleware, enableImport, responseHandler((req, res) => {
-        res.json({ items: store.list().map(adminRecord) });
+        const items = store.list().map(adminRecord);
+        const planOptions = items.some(row => row.platform === 'openai' && row.type === 'oauth')
+            ? Object.entries(OPENAI_PLAN_LABELS).map(([value, label]) => ({ value, label })) : null;
+        res.json({ items, ...(planOptions && { planOptions }) });
     }));
 
     app.post(SUBSCRIPTIONS_ROUTE, adminMiddleware, enableImport, parseBody, responseHandler(async (req, res) => {
@@ -99,10 +112,11 @@ function registerManager(app, store, client, usage) {
 
     app.patch(SUBSCRIPTIONS_ROUTE + '/:id', adminMiddleware, enableImport, parseBody, responseHandler((req, res) => {
         const id = subscriptionId(req.params.id);
-        if (!isId(id) || typeof req.body?.isPublic !== 'boolean') {
-            return res.status(400).json({ error: '账号 ID 或可见性无效' });
-        }
-        if (!store.setPublic(id, req.body.isPublic)) return res.status(404).json({ error: '未找到监控关联' });
+        const changes = settingsPatch(req.body);
+        if (!isId(id) || !changes) return res.status(400).json({ error: '账号 ID 或设置无效' });
+        const result = store.update(id, changes);
+        if (result === 'missing') return res.status(404).json({ error: '未找到监控关联' });
+        if (result === 'invalid_plan') return res.status(400).json({ error: '仅支持为 OpenAI OAuth 账号登记套餐' });
         res.json({ success: true });
     }));
 

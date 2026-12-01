@@ -322,13 +322,13 @@ async function assertDeduplicatedImport(app, { id, name, platform, type }) {
     const [duplicate, created] = responses.toSorted((a, b) => a.status - b.status);
     assert.deepEqual(json(created, 201), { success: true, alreadyImported: false });
     assert.deepEqual(json(duplicate), { success: true, alreadyImported: true });
-    assert.deepEqual(json(await app.request(SUBSCRIPTIONS)), { items: [{ id, name, platform, type, isPublic: false }] });
+    assert.deepEqual(json(await app.request(SUBSCRIPTIONS)).items, [{ id, name, platform, type, isPublic: false }]);
 }
 
 async function assertPersistedAndIsolated(t, dir, relay, original, originalKey) {
     const { id } = original;
     const restarted = await startApp(t, dir, relay.baseUrl);
-    assert.deepEqual(json(await restarted.request(SUBSCRIPTIONS)), { items: [{ ...original, isPublic: false }] });
+    assert.deepEqual(json(await restarted.request(SUBSCRIPTIONS)).items, [{ ...original, isPublic: false }]);
     assert.deepEqual(json(await restarted.request(USAGE)).items.map(({ key }) => key), [originalKey]);
     await restarted.stop();
     const otherRelay = await fakeRelay(t, [account(id, 'Different relay')], { batch: successfulBatch });
@@ -348,7 +348,7 @@ async function assertPersistedAndIsolated(t, dir, relay, original, originalKey) 
     assertScopedCalls(otherRelay);
     await switched.stop();
     const originalRelay = await startApp(t, dir, relay.baseUrl);
-    assert.deepEqual(json(await originalRelay.request(SUBSCRIPTIONS)), { items: [{ ...original, isPublic: false }] });
+    assert.deepEqual(json(await originalRelay.request(SUBSCRIPTIONS)).items, [{ ...original, isPublic: false }]);
 }
 
 test('usage queries only selected IDs in batches of at most 100', { timeout: TIMEOUT_MS }, async (t) => {

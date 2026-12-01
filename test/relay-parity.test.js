@@ -229,6 +229,36 @@ test('visibility updates preserve opaque keys, are admin only, and never write u
     assert.equal(relay.calls().length, beforePatch);
 });
 
+test('registered OpenAI plan badges are local, validated and admin-only', { timeout: TIMEOUT }, async t => {
+    const relay = await relayFor(t, accountsHandler({ detail: id => account(id, id === 802 ? { platform: 'anthropic' } : {}) }));
+    const workdir = await directory(t);
+    const app = await appFor(t, workdir, relay.url);
+    await add(app, 801, true);
+    await add(app, 802);
+    const [before] = json(await app.request(USAGE)).items;
+    const patch = (id, body, admin = true) => app.request(`${ROUTE}/${id}`, { method: 'PATCH', body, admin });
+    const beforePatch = relay.calls().length;
+    json(await patch(801, { planType: 'prolite' }, false), 401);
+    json(await patch(801, { planType: '<script>' }), 400);
+    json(await patch(801, { planType: 'prolite', credentials: {} }), 400);
+    json(await patch(802, { planType: 'prolite' }), 400);
+    json(await patch(803, { planType: 'prolite' }), 404);
+    assert.deepEqual(json(await patch(801, { planType: 'prolite' })), { success: true });
+    const [result] = json(await app.request(USAGE)).items;
+    assert.equal(result.key, before.key);
+    assert.equal(result.isPublic, true);
+    assert.equal(result.planLabel, 'Pro $100');
+    assert.equal(json(await app.request(ROUTE)).items[0].planType, 'prolite');
+    const [guest] = json(await app.request(USAGE, { admin: false })).items;
+    assert.equal(guest.key, result.key);
+    assert.equal(guest.planLabel, undefined);
+    assert.equal(guest.planType, undefined);
+    assert.equal(relay.calls().length, beforePatch);
+    assert.deepEqual(json(await patch(801, { planType: null, isPublic: false })), { success: true });
+    assert.equal(json(await app.request(USAGE)).items[0].planLabel, undefined);
+    assert.deepEqual(json(await app.request(USAGE, { admin: false })).items, []);
+});
+
 function deferred() {
     let resolve;
     const promise = new Promise(done => { resolve = done; });

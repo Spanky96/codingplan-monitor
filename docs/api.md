@@ -31,7 +31,7 @@
 | GET  | `/api/relay/usage` | ✅ | 中转站今日用量榜单(站内 + 外部资源合并、按模型明细,代理 `/api/user-usage-snapshot`,4 分钟缓存,`force=1` 旁路);`SUB2API_BASE_URL` 未配置时返回 404 |
 | GET | `/api/relay/accounts?page=1&search=…` | ✅ | 分页列出可导入的中转站账号，仅返回展示字段与导入状态 |
 | GET / POST | `/api/relay/subscriptions` | ✅ | 列出本地监控关联 / 添加 `{id,isPublic?}`（默认私有，重复添加不改变可见性） |
-| PATCH / DELETE | `/api/relay/subscriptions/:id` | ✅ | 设置本地可见性 `{isPublic}` / 解除监控关联，不修改中转站账号 |
+| PATCH / DELETE | `/api/relay/subscriptions/:id` | ✅ | 更新本地可见性 `{isPublic}` 或 OpenAI OAuth 套餐登记 `{planType}`（`null` 清空）/ 解除监控关联，不修改中转站账号 |
 | GET | `/api/relay/subscriptions/usage` | 可选密码 | 已导入订阅的窗口用量，游客只能读取公开项；`force=1` 仅管理员可请求立即补读 |
 | POST | `/api/relay/subscriptions/refresh` | ✅ | 按本地监控标识 `{key}` 刷新单卡，合并短时间内的重复请求 |
 | GET | `/api/relay/subscriptions/telemetry` | ✅ | 启用后，按监控标识返回已授权账号的调度并发、权重、优先级和今日 Token；不返回中转站账号 ID |

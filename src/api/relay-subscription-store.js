@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
-const { importRecord } = require('./relay-subscription-data');
+const { importRecord, supportsRegisteredPlan } = require('./relay-subscription-data');
 
 function createSubscriptionStore(accountsFile, baseUrl) {
     const file = accountsFile + '.relay-subscriptions.json';
@@ -43,14 +43,17 @@ function createSubscriptionStore(accountsFile, baseUrl) {
             write([...items, next]);
             return true;
         },
-        setPublic(id, isPublic) {
+        update(id, changes) {
             const items = read();
             const existing = items.find(item => belongsToRelay(item) && item.id === id);
-            if (!existing) return false;
-            if (existing.isPublic !== isPublic) {
-                write(items.map(item => item === existing ? { ...item, isPublic } : item));
+            if (!existing) return 'missing';
+            if (changes.planType !== undefined && !supportsRegisteredPlan(existing)) return 'invalid_plan';
+            const next = importRecord({ ...existing, ...changes });
+            if (!next) return 'invalid_plan';
+            if (next.isPublic !== existing.isPublic || next.planType !== existing.planType) {
+                write(items.map(item => item === existing ? next : item));
             }
-            return true;
+            return 'updated';
         },
         remove(id) {
             const items = read();

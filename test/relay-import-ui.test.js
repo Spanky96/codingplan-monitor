@@ -64,7 +64,7 @@ function harness({ admin = false, filters = [], routes = {} } = {}) {
             throw new Error('Unexpected request: ' + url);
         }
     });
-    const keep = new Set(['core', 'cards', 'accounts', 'data', 'modals', 'platform-helpers', 'relay-subscriptions',
+    const keep = new Set(['core', 'cards', 'accounts', 'data', 'modals', 'glm-model', 'platform-helpers', 'relay-subscriptions',
         'relay-import', 'scheduler', 'relay-chart', 'batch-ip', 'telecom-login']);
     for (const [, name] of index.matchAll(/<script src="js\/app\/([^.?]+)\.js[^\"]*"/g)) {
         const filename = join(publicDir, 'js/app', name + '.js');
@@ -193,6 +193,36 @@ test('management offers manual and relay sources; search, import, refresh, and r
     await turn();
     assert.equal(calls.find(call => call.url === subscriptions + '/23').method, 'DELETE');
     assert.doesNotMatch(el('cardGrid').innerHTML, /r_opaque/);
+});
+
+test('plan selector rolls back an unsuccessful save and can retry', async () => {
+    let planType, accept = false;
+    const account = { id: 23, name: 'Test account', platform: 'openai', type: 'oauth' };
+    const planOptions = [{ value: 'prolite', label: 'Pro $100' }];
+    const { ui, el, calls } = harness({ admin: true, routes: {
+        [subscriptions]: () => ok({ items: [{ ...account, planType }], planOptions }),
+        [subscriptions + '/23']: options => {
+            if (!accept) return error(500);
+            planType = JSON.parse(options.body).planType;
+            return ok({ success: true });
+        }
+    } });
+    await turn();
+    ui.openMgmtInner();
+    await turn();
+    assert.match(el('relayMgmtList').innerHTML, /登记套餐[^]*Pro \$100/);
+    const select = { value: 'prolite', dataset: { saved: '' } };
+    await ui.setRelaySubscriptionPlan(23, select);
+    assert.equal(select.value, '');
+    assert.equal(select.disabled, false);
+    assert.match(el('relayMgmtMessage').textContent, /无法登记套餐/);
+    accept = true;
+    select.value = 'prolite';
+    await ui.setRelaySubscriptionPlan(23, select);
+    await turn();
+    assert.equal(select.dataset.saved, 'prolite');
+    assert.match(el('relayMgmtList').innerHTML, /value="prolite" selected/);
+    assert.equal(calls.filter(call => call.method === 'PATCH').length, 2);
 });
 
 test('disabled features never call relay endpoints; missing admin key leaves the manual form usable', async () => {

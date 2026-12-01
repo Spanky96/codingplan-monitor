@@ -24,6 +24,12 @@
         + (Number.isFinite(theoPct) && theoPct >= 0 ? '<div class="theo-marker" style="left:' + theoPct + '%"></div>' : '') + '</div>';
     }
 
+    function renderUsageTension(pct, theoPct) {
+      var ti = Number.isFinite(pct) ? tensionInfo(pct, theoPct) : null;
+      var label = ti ? '<span style="color:' + ti.color + ';font-weight:500">' + ti.text + '</span>' : '<span></span>';
+      return '<div class="tension-row">' + label + '<span style="color:var(--text-faint)">理论 ' + theoPct.toFixed(0) + '%</span></div>';
+    }
+
     function renderLimitRow(limit, weeklyDay) {
       if (limit._unlimited) {
         return '<div class="limit-row"><div class="limit-label"><span class="limit-name">' + getLimitLabel(limit) + '</span><span class="limit-value" style="color:#52c41a">∞</span></div></div>';
@@ -46,11 +52,7 @@
         var barHtml = renderSegmentedUsageBar(pct, segments, { today: today, theoPct: theoPct, charge: true });
 
         // Tension based on actual vs theoretical
-        var tensionHtml = '';
-        if (theoPct >= 0) {
-          var ti = tensionInfo(pct, theoPct);
-          tensionHtml = '<div class="tension-row"><span style="color:' + ti.color + ';font-weight:500">' + ti.text + '</span><span style="color:var(--text-faint)">理论 ' + theoPct.toFixed(0) + '%</span></div>';
-        }
+        var tensionHtml = theoPct >= 0 ? renderUsageTension(pct, theoPct) : '';
 
         return '<div class="limit-row"><div class="limit-label"><span class="limit-name">' + label + '</span><span class="limit-value">' + value + '</span></div>'
           + barHtml + tensionHtml
@@ -73,6 +75,7 @@
 
     var PLATFORM_LOGOS = {
       glm: ptLogoSrc('zhipu.png'),
+      openai: ptLogoSrc('openai.svg'),
       yescode: ptLogoSrc('yescode.ico'),
       sub2api: ptLogoSrc('sub2api.svg'),
       huoli: ptLogoSrc('sub2api.svg'),
@@ -96,6 +99,7 @@
     }
 
     function platformTag(platform, planType, alias) {
+      if (platform === 'openai') return '<span class="platform-tag platform-openai">' + ptLogo('openai') + 'OpenAI</span>';
       if (platform === 'yescode') return '<span class="platform-tag platform-yescode">' + ptLogo('yescode') + 'YesCode</span>';
       if (platform === 'sub2api') return '<span class="platform-tag platform-sub2api">' + ptLogo('sub2api') + esc(alias || 'Sub2API') + '</span>';
       if (platform === 'huoli') return '<span class="platform-tag platform-huoli">' + ptLogo('huoli') + '火狸</span>';

@@ -65,11 +65,22 @@ function validRelayAccount(item) {
 
 function relayMgmtRow(item, metadata, action) {
   var name = esc(typeof item.name === 'string' && item.name ? item.name : '未命名订阅');
-  var platform = esc(relayPlatformLabel(relayPlatform(item)));
+  var platform = relayPlatformTag(relayPlatform(item));
   return '<div class="acct-item"><div class="acct-info"><div class="acct-name">'
-    + '<span class="platform-tag relay-platform">' + platform + '</span> ' + name
+    + platform + ' ' + name
     + '</div><div class="acct-meta">' + metadata + '</div></div>'
     + '<div class="acct-actions">' + action + '</div></div>';
+}
+
+function relayPlanSelect(item, options) {
+  if (item.platform !== 'openai' || item.type !== 'oauth' || !Array.isArray(options) || !options.length) return '';
+  var label = '登记套餐';
+  var choices = options.map(function(plan) {
+    return '<option value="' + esc(plan.value) + '"' + (item.planType === plan.value ? ' selected' : '') + '>' + esc(plan.label) + '</option>';
+  }).join('');
+  return '<select class="form-input relay-plan-select" aria-label="' + label + '" title="' + label
+    + '（仅记录在 Usage）" data-saved="' + esc(item.planType || '') + '" onchange="setRelaySubscriptionPlan(' + item.id + ',this)">'
+    + '<option value="">未登记套餐</option>' + choices + '</select>';
 }
 
 async function loadRelayManagement() {
@@ -84,7 +95,7 @@ async function loadRelayManagement() {
       var open = item.isPublic === true;
       var toggle = '<button type="button" class="btn-sm" onclick="setRelaySubscriptionPublic(' + item.id + ',' + !open + ')">'
         + (open ? '设为私有' : '设为公开') + '</button>';
-      return relayMgmtRow(item, 'Sub2API · ' + (open ? '公开' : '仅管理员可见'), toggle
+      return relayMgmtRow(item, 'Sub2API · ' + (open ? '公开' : '仅管理员可见'), relayPlanSelect(item, data.planOptions) + toggle
         + '<button type="button" class="btn-sm danger" onclick="removeRelaySubscription(' + item.id + ')">移除监控</button>');
     }).join('') || '暂无中转站订阅';
   } catch (error) {
@@ -147,24 +158,25 @@ async function loadRelayDirectory(page, search) {
   }
 }
 
-async function changeRelaySubscription(id, isPublic, method) {
+async function changeRelaySubscription(id, changes, method, description) {
   if (!canManageRelaySubscriptions() || !validRelayAccount({ id })) return;
   if (relayMutation && isCurrentAdminSession(relayMutation.session)) return;
   var context = relayMgmtContext();
   var adding = method === 'POST';
-  var action = adding ? '添加监控' : method === 'DELETE' ? '移除监控' : '修改可见性';
+  var action = description || (adding ? '添加监控' : method === 'DELETE' ? '移除监控' : '修改可见性');
   var message = document.getElementById(adding ? 'relayImportMessage' : 'relayMgmtMessage');
   if (!message) return;
   relayMutation = context;
   message.textContent = '正在' + action + '…';
   var path = RELAY_SUBSCRIPTIONS_PATH + (adding ? '' : '/' + id);
-  var body = adding ? { id, isPublic } : { isPublic };
+  var body = adding ? { id, ...changes } : changes;
   var options = method === 'DELETE' ? { method } : { method, body: JSON.stringify(body) };
   try {
     var data = await relayAdminRequest(path, context.session, options);
     if (!data || !isCurrentAdminSession(context.session)) return;
     if (isCurrentRelayMgmt(context)) renderMgmtList();
-    await loadRelayUsage();
+    loadRelayUsage();
+    return true;
   } catch (error) {
     if (isCurrentRelayMgmt(context)) {
       message.textContent = relayMgmtError(error, '无法' + action + '，请稍后重试。');
@@ -176,16 +188,29 @@ async function changeRelaySubscription(id, isPublic, method) {
 
 function importRelaySubscription(id) {
   var publicChoice = document.getElementById('relayImportPublic');
-  if (publicChoice) return changeRelaySubscription(id, publicChoice.checked === true, 'POST');
+  if (publicChoice) return changeRelaySubscription(id, { isPublic: publicChoice.checked === true }, 'POST');
 }
 
 function removeRelaySubscription(id) {
   if (!canManageRelaySubscriptions() || !validRelayAccount({ id })) return;
-  if (confirm('移除此订阅的用量监控？不会删除中转站账号。')) return changeRelaySubscription(id, false, 'DELETE');
+  if (confirm('移除此订阅的用量监控？不会删除中转站账号。')) return changeRelaySubscription(id, null, 'DELETE');
 }
 
 function setRelaySubscriptionPublic(id, isPublic) {
   if (!canManageRelaySubscriptions() || !validRelayAccount({ id }) || typeof isPublic !== 'boolean') return;
   if (isPublic && !confirm('公开此订阅的监控？未登录的访客也可以查看用量。')) return;
-  return changeRelaySubscription(id, isPublic, 'PATCH');
+  return changeRelaySubscription(id, { isPublic }, 'PATCH');
+}
+
+async function setRelaySubscriptionPlan(id, select) {
+  if (!select || typeof select.value !== 'string') return;
+  var value = select.value;
+  select.disabled = true;
+  try {
+    var saved = await changeRelaySubscription(id, { planType: value || null }, 'PATCH', '登记套餐');
+    if (saved) select.dataset.saved = value;
+    else select.value = select.dataset.saved;
+  } finally {
+    select.disabled = false;
+  }
 }
