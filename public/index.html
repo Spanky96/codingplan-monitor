@@ -361,9 +361,19 @@
     .relay-platform { background: var(--glass-soft); color: var(--text-soft); border: 1px solid var(--glass-border-soft); }
     .relay-window-list { list-style: none; padding: 0; margin: 0; color: var(--text-soft); font-size: 13px; line-height: 1.6; }
     .relay-window-list strong { color: var(--text); font-variant-numeric: tabular-nums; }
-    .relay-usage .cache-time { margin-top: 4px; }
-    .list-row.relay-usage { padding-right: 18px; cursor: default; }
     .relay-list-body { flex: 1; min-width: 0; }
+    .list-row.relay-usage { padding-right: 18px; cursor: default; }
+    .relay-usage .list-row-status { flex-wrap: wrap; }
+    .relay-usage .list-row-right { max-width: min(42%, 270px); }
+    .relay-usage .list-rings { margin-bottom: 4px; }
+    .relay-quota-caption, .relay-metric, .relay-ring-caption { color: var(--text-mute); font-size: 11px; }
+    .relay-ring-caption { max-width: 100px; text-align: center; }
+    .relay-ring .rc-label { white-space: normal; }
+    .relay-ring .rc-pct { font-size: 13px; }
+    .relay-telemetry, .relay-row-actions, .relay-detail-source { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+    .relay-token-models { margin-top: 10px; overflow-wrap: anywhere; }
+    .relay-detail-source { margin-bottom: 14px; }
+    @media (max-width: 768px) { .relay-usage .list-row-right { max-width: none; } }
     .relay-management { margin: 16px 0; }
     .relay-mgmt-note { color: var(--text-mute); font-size: 13px; margin: 6px 0 12px; }
     .relay-source-options, .relay-directory-search, .relay-directory-pages { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -735,7 +745,7 @@
     })();
     // 可选集成功能开关(启动时从 /api/features 拉取;拉取失败按未启用处理,
     // 安全默认:中转站面板/容量胶囊不渲染、不轮询)
-    var FEATURES = { relayEnabled: false, relaySubscriptionUsageEnabled: null };
+    var FEATURES = { relayEnabled: false, relaySubscriptionUsageEnabled: null, relaySubscriptionTelemetryEnabled: false };
     // 首帧前应用主题,避免闪烁;兼容旧键 usage_dark(true → dark)
     (function(){
       var t = localStorage.getItem('usage_theme');
@@ -941,11 +951,11 @@
   <script src="js/app/core.js?v=20261201-session-view"></script>
   <script src="js/app/theme.js?v=20261116-comparison"></script>
   <script src="js/app/glm-model.js?v=20261127-waterline"></script>
-  <script src="js/app/platform-helpers.js?v=20261120-charge2"></script>
+  <script src="js/app/platform-helpers.js?v=20261201-relay-parity"></script>
   <script src="js/app/status.js?v=20261120-tooltip"></script>
-  <script src="js/app/relay-subscriptions.js"></script>
-  <script src="js/app/relay-import.js"></script>
-  <script src="js/app/cards.js?v=20261201-relay-subscriptions"></script>
+  <script src="js/app/relay-subscriptions.js?v=20261201-relay-parity"></script>
+  <script src="js/app/relay-import.js?v=20261201-relay-visibility"></script>
+  <script src="js/app/cards.js?v=20261201-relay-parity"></script>
   <script src="js/app/detail.js"></script>
   <script src="js/app/keys.js"></script>
   <script src="js/app/accounts.js?v=20261201-relay-subscriptions"></script>
@@ -953,11 +963,11 @@
   <script src="js/app/modals.js?v=20261201-session-view"></script>
   <script src="js/app/batch-ip.js?v=20261201-session-view"></script>
   <script src="js/app/weights.js?v=20261201-session-view"></script>
-  <script src="js/app/capacity.js?v=20261116-startup"></script>
+  <script src="js/app/capacity.js?v=20261201-relay-parity"></script>
   <script src="js/app/relay.js?v=20261120-sametime"></script>
-  <script src="js/app/account-tokens.js?v=20261116-tokens"></script>
+  <script src="js/app/account-tokens.js?v=20261201-relay-parity"></script>
   <script src="js/app/relay-chart.js?v=20261201-session-view"></script>
   <script src="js/app/scheduler.js?v=20261201-session-view"></script>
-  <script src="js/app/data.js?v=20261201-relay-subscriptions"></script>
+  <script src="js/app/data.js?v=20261201-relay-parity"></script>
 </body>
 </html>

@@ -31,6 +31,13 @@
       document.addEventListener('mouseout', function(e) {
         if (closestCap(e.target)) tip.style.display = 'none';
       });
+      document.addEventListener('focusin', function(e) {
+        var el = closestCap(e.target);
+        if (el) showTip(el);
+      });
+      document.addEventListener('focusout', function(e) {
+        if (closestCap(e.target)) tip.style.display = 'none';
+      });
     })();
 
     function escCapAttr(s) {
@@ -55,8 +62,22 @@
         cls += ' stale';
         lines = '刷新失败，显示最近一次数据' + (_capacityUpdatedAt ? '（' + new Date(_capacityUpdatedAt).toLocaleTimeString('zh-CN') + '）' : '') + '\n' + lines;
       }
-      return '<span class="cap-pill ' + cls + '" data-cap-tip="' + escCapAttr(lines) + '">'
-        + cap.current + '|' + cap.total + '</span>';
+      return renderCapacityPill(cap.current, cap.total, cls, lines);
+    }
+
+    function renderCapacityPill(current, total, cls, tip, keyboard) {
+      return '<span class="cap-pill ' + cls + '"' + (keyboard ? ' tabindex="0" aria-label="' + escCapAttr(tip) + '"' : '')
+        + ' data-cap-tip="' + escCapAttr(tip) + '">' + (current == null ? '—' : current) + '|'
+        + (total == null ? '—' : total) + '</span>';
+    }
+
+    function renderRelayCapacityBadge(capacity) {
+      if (!capacity) return renderCapacityPill(null, null, '', '调度量：暂无数据', true);
+      var current = capacity.current, total = capacity.total;
+      var cls = capacity.enabled && current > 0 ? (current >= total && total > 0 ? 'full' : 'busy') : '';
+      var tip = '当前调度：' + (current == null ? '暂无数据' : current) + '\n总容量：' + total;
+      if (!capacity.enabled) tip += '\n已停调度';
+      return renderCapacityPill(current, total, cls, tip, true);
     }
 
     function applyCapacitySnapshot(data, observedAt) {

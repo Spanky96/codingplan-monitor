@@ -13,6 +13,10 @@ function isId(value) {
     return Number.isSafeInteger(value) && value > 0;
 }
 
+function isSubscriptionKey(key) {
+    return typeof key === 'string' && RELAY_KEY.test(key);
+}
+
 function accountMetadata(row) {
     if (!row || !isId(row.id) || typeof row.name !== 'string' || !row.name.trim()
         || typeof row.platform !== 'string' || !SLUG.test(row.platform)
@@ -28,7 +32,7 @@ function accountMetadata(row) {
 
 function importRecord(row) {
     const metadata = accountMetadata(row);
-    if (!metadata || typeof row.isPublic !== 'boolean' || typeof row.key !== 'string' || !RELAY_KEY.test(row.key)
+    if (!metadata || typeof row.isPublic !== 'boolean' || !isSubscriptionKey(row.key)
         || typeof row.relay !== 'string' || !/^[a-f0-9]{64}$/.test(row.relay)) return null;
     return { ...metadata, key: row.key, relay: row.relay, isPublic: row.isPublic };
 }
@@ -49,4 +53,4 @@ function quotaWindows(usage, platform) {
     return WINDOW_KEYS.map(key => quotaWindow(key, usage[key], platform)).filter(Boolean);
 }
 
-module.exports = { isId, accountMetadata, importRecord, quotaWindows };
+module.exports = { isId, isSubscriptionKey, accountMetadata, importRecord, quotaWindows };

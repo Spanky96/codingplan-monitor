@@ -64,7 +64,7 @@ function validRelayAccount(item) {
 }
 
 function relayMgmtRow(item, metadata, action) {
-  var name = relayText(item.name, '未命名订阅');
+  var name = esc(typeof item.name === 'string' && item.name ? item.name : '未命名订阅');
   var platform = esc(relayPlatformLabel(relayPlatform(item)));
   return '<div class="acct-item"><div class="acct-info"><div class="acct-name">'
     + '<span class="platform-tag relay-platform">' + platform + '</span> ' + name
@@ -81,8 +81,11 @@ async function loadRelayManagement() {
     if (!isCurrentRelayMgmt(context)) return;
     if (!Array.isArray(data && data.items)) throw new Error('Invalid relay subscriptions response');
     list.innerHTML = data.items.filter(validRelayAccount).map(function(item) {
-      return relayMgmtRow(item, 'Sub2API · ' + (item.isPublic === true ? '公开' : '仅管理员可见'),
-        '<button type="button" class="btn-sm danger" onclick="removeRelaySubscription(' + item.id + ')">移除监控</button>');
+      var open = item.isPublic === true;
+      var toggle = '<button type="button" class="btn-sm" onclick="setRelaySubscriptionPublic(' + item.id + ',' + !open + ')">'
+        + (open ? '设为私有' : '设为公开') + '</button>';
+      return relayMgmtRow(item, 'Sub2API · ' + (open ? '公开' : '仅管理员可见'), toggle
+        + '<button type="button" class="btn-sm danger" onclick="removeRelaySubscription(' + item.id + ')">移除监控</button>');
     }).join('') || '暂无中转站订阅';
   } catch (error) {
     if (isCurrentRelayMgmt(context)) list.textContent = relayMgmtError(error, '无法加载中转站监控，请稍后重试。');
@@ -144,16 +147,19 @@ async function loadRelayDirectory(page, search) {
   }
 }
 
-async function changeRelaySubscription(id, isPublic, removing) {
+async function changeRelaySubscription(id, isPublic, method) {
   if (!canManageRelaySubscriptions() || !validRelayAccount({ id })) return;
   if (relayMutation && isCurrentAdminSession(relayMutation.session)) return;
   var context = relayMgmtContext();
-  var message = document.getElementById(removing ? 'relayMgmtMessage' : 'relayImportMessage');
+  var adding = method === 'POST';
+  var action = adding ? '添加监控' : method === 'DELETE' ? '移除监控' : '修改可见性';
+  var message = document.getElementById(adding ? 'relayImportMessage' : 'relayMgmtMessage');
   if (!message) return;
   relayMutation = context;
-  message.textContent = removing ? '正在移除监控…' : '正在添加监控…';
-  var path = RELAY_SUBSCRIPTIONS_PATH + (removing ? '/' + id : '');
-  var options = removing ? { method: 'DELETE' } : { method: 'POST', body: JSON.stringify({ id, isPublic }) };
+  message.textContent = '正在' + action + '…';
+  var path = RELAY_SUBSCRIPTIONS_PATH + (adding ? '' : '/' + id);
+  var body = adding ? { id, isPublic } : { isPublic };
+  var options = method === 'DELETE' ? { method } : { method, body: JSON.stringify(body) };
   try {
     var data = await relayAdminRequest(path, context.session, options);
     if (!data || !isCurrentAdminSession(context.session)) return;
@@ -161,7 +167,7 @@ async function changeRelaySubscription(id, isPublic, removing) {
     await loadRelayUsage();
   } catch (error) {
     if (isCurrentRelayMgmt(context)) {
-      message.textContent = relayMgmtError(error, removing ? '无法移除监控，请稍后重试。' : '无法添加监控，请稍后重试。');
+      message.textContent = relayMgmtError(error, '无法' + action + '，请稍后重试。');
     }
   } finally {
     if (relayMutation === context) relayMutation = null;
@@ -170,10 +176,16 @@ async function changeRelaySubscription(id, isPublic, removing) {
 
 function importRelaySubscription(id) {
   var publicChoice = document.getElementById('relayImportPublic');
-  if (publicChoice) return changeRelaySubscription(id, publicChoice.checked === true, false);
+  if (publicChoice) return changeRelaySubscription(id, publicChoice.checked === true, 'POST');
 }
 
 function removeRelaySubscription(id) {
   if (!canManageRelaySubscriptions() || !validRelayAccount({ id })) return;
-  if (confirm('移除此订阅的用量监控？不会删除中转站账号。')) return changeRelaySubscription(id, false, true);
+  if (confirm('移除此订阅的用量监控？不会删除中转站账号。')) return changeRelaySubscription(id, false, 'DELETE');
+}
+
+function setRelaySubscriptionPublic(id, isPublic) {
+  if (!canManageRelaySubscriptions() || !validRelayAccount({ id }) || typeof isPublic !== 'boolean') return;
+  if (isPublic && !confirm('公开此订阅的监控？未登录的访客也可以查看用量。')) return;
+  return changeRelaySubscription(id, isPublic, 'PATCH');
 }

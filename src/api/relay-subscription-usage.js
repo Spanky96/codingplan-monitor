@@ -4,6 +4,8 @@ const { quotaWindows } = require('./relay-subscription-data');
 const { PAGE_SIZE, REQUEST_TIMEOUT_MS } = require('./relay-subscription-client');
 const CACHE_TTL_MS = 60_000;
 const MAX_SPLIT_RETRIES = 16;
+const REFRESH_COOLDOWN_MS = 10_000;
+const UNTIMED_WINDOW_MAX_AGE_MS = 15 * 60_000;
 
 function unavailable(reason) {
     return { state: 'unavailable', reason, windows: [], fetchedAt: null };
@@ -16,17 +18,48 @@ function reading(usage, platform, checkedAt) {
     if (usage.error || usage.error_code) return failed('request_failed');
     const windows = quotaWindows(usage, platform);
     if (!windows.length) return unavailable('no_usage');
-    const observedAt = Date.parse(usage.updated_at);
-    const fetchedAt = Number.isFinite(observedAt) ? observedAt : usage.source === 'passive' ? null : checkedAt;
-    return markExpiredWindows({ state: 'ok', windows, fetchedAt }, checkedAt);
+    const reportedAt = Date.parse(usage.updated_at);
+    // OpenAI's active usage handler timestamps the response even when it reused an old snapshot.
+    const observedAt = (platform !== 'openai' || usage.source === 'passive') && Number.isFinite(reportedAt) ? reportedAt : null;
+    const fetchedAt = Number.isFinite(reportedAt) ? reportedAt : usage.source === 'passive' ? null : checkedAt;
+    return { state: 'ok', windows, fetchedAt, observedAt };
 }
 
-function markExpiredWindows(reading, now) {
-    if (!['ok', 'stale'].includes(reading.state)) return reading;
-    const windows = reading.windows.map(window => {
-        return window.resetsAt && Date.parse(window.resetsAt) <= now ? { ...window, expired: true } : window;
+function mergeReading(next, previous, now) {
+    const retain = next.state === 'ok' || next.reason === 'request_failed' || next.reason === 'no_usage';
+    if (!retain) return next;
+    const prior = previous?.windows || [];
+    const current = next.windows.map(window => {
+        const same = prior.find(old => old.key === window.key && !old.resetsAt && !window.resetsAt
+            && old.usedPercent === window.usedPercent && old.usedRequests === window.usedRequests && old.limitRequests === window.limitRequests);
+        const observedAt = next.observedAt;
+        const confirmedNew = observedAt != null && observedAt > (same?.observedAt ?? -Infinity);
+        return { ...window, checkedAt: confirmedNew ? Math.min(observedAt, now) : same?.checkedAt ?? now, observedAt };
     });
-    return windows.some(window => window.expired) ? { ...reading, windows, state: 'stale' } : reading;
+    const retained = prior.filter(window => !current.some(latest => latest.key === window.key));
+    const windows = [...current, ...retained];
+    if (!windows.length) return next;
+    if (next.state === 'ok') return { ...next, windows };
+    return { ...previous, windows, state: 'stale', reason: next.reason };
+}
+
+function projectReading(reading, now) {
+    const { observedAt: _, ...result } = reading;
+    const windows = reading.windows.map(({ key, resetsAt, checkedAt, observedAt, ...values }) => {
+        const expired = resetsAt ? Date.parse(resetsAt) <= now : now - checkedAt >= UNTIMED_WINDOW_MAX_AGE_MS;
+        return expired ? { key, resetsAt, expired: true } : { key, resetsAt, ...values, ...(observedAt != null && { observedAt }) };
+    });
+    return { ...result, windows, state: windows.some(window => window.expired) ? 'stale' : reading.state };
+}
+
+function shouldRead(entry, now, force) {
+    if (!entry) return true;
+    const elapsed = now - entry.checkedAt;
+    if ((entry.forced || entry.failed) && elapsed < REFRESH_COOLDOWN_MS) return false;
+    return force || elapsed >= CACHE_TTL_MS || entry.reading.windows.some(window => {
+        const resetAt = Date.parse(window.resetsAt);
+        return resetAt > entry.checkedAt && resetAt <= now;
+    });
 }
 
 function failed(reason) {
@@ -63,17 +96,16 @@ function createSubscriptionUsage(client) {
         return read(accounts);
     }
 
-    function start(rows) {
+    function start(rows, manual) {
         const request = queryChunk(rows);
         rows.forEach((row, i) => {
             const promise = request.then(results => {
                 const next = results[i];
-                const previous = cache.get(row.key)?.reading;
-                const keepPrevious = next.state === 'error' && next.reason === 'request_failed' && previous?.windows.length;
-                const reading = keepPrevious ? { ...previous, state: 'stale', reason: next.reason } : next;
+                const now = Date.now();
+                const reading = mergeReading(next, cache.get(row.key)?.reading, now);
                 // A removal during the request must not repopulate the cache.
                 if (pending.get(row.key) === promise) {
-                    cache.set(row.key, { reading, checkedAt: Date.now() });
+                    cache.set(row.key, { reading, checkedAt: now, forced: manual, failed: next.state !== 'ok' });
                     pending.delete(row.key);
                 }
                 return reading;
@@ -82,14 +114,13 @@ function createSubscriptionUsage(client) {
         });
     }
 
-    async function get(rows, force) {
+    async function get(rows, force = false, { manual = false } = {}) {
         const now = Date.now();
-        const missing = rows.filter(row => !pending.has(row.key)
-            && (force || now - (cache.get(row.key)?.checkedAt || 0) >= CACHE_TTL_MS));
-        for (let i = 0; i < missing.length; i += PAGE_SIZE) start(missing.slice(i, i + PAGE_SIZE));
+        const missing = rows.filter(row => !pending.has(row.key) && shouldRead(cache.get(row.key), now, force));
+        for (let i = 0; i < missing.length; i += PAGE_SIZE) start(missing.slice(i, i + PAGE_SIZE), manual);
         const results = await Promise.all(rows.map(async row => {
             const result = await (pending.get(row.key) || cache.get(row.key).reading);
-            return [row.key, markExpiredWindows(result, Date.now())];
+            return [row.key, projectReading(result, Date.now())];
         }));
         return new Map(results);
     }

@@ -44,7 +44,7 @@ var cache = require('../src/api/cache');
 function captureRoutes() {
     var routes = {};
     var app = {};
-    ['get', 'post', 'put', 'delete'].forEach(function(method) {
+    ['get', 'post', 'put', 'patch', 'delete'].forEach(function(method) {
         app[method] = function(route) {
             routes[method + ' ' + route] = Array.prototype.slice.call(arguments, 1);
         };

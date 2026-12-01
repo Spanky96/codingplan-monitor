@@ -376,9 +376,10 @@ function cardHeaderStatus(button, name, status) {
           + '<span class="rc-label">无限</span></div></div></div>';
       }
       var pct = item.pct || 0;
+      var unknown = item.exactPercent && !Number.isFinite(item.pct);
       var cls = getRingColorClass(pct);
-      var dashPct = Math.min(pct, 100);
-      var pctShow = pct >= 100 ? '100%' : Math.round(pct) + '%';
+      var dashPct = Math.max(0, Math.min(pct, 100));
+      var pctShow = unknown ? '—' : (item.exactPercent ? pct : Math.min(100, Math.round(pct))) + '%';
       var extras = ringSegExtras(item.segments || 0, item.theoPct);
       if (item.today && item.today.to > item.today.from) {
         var length = item.today.to - item.today.from;
@@ -390,16 +391,17 @@ function cardHeaderStatus(button, name, status) {
       var title = item.title || titleParts.join(' ');
       if (item.theoPct != null && item.theoPct >= 0) title += ' · 理论 ' + Math.round(item.theoPct) + '%';
       var valueHtml = item.value ? '<span class="rc-value">' + esc(item.value) + '</span>' : '';
-      return '<div class="ring-item" title="' + esc(title) + '">'
+      var attrs = item.exactPercent ? ' tabindex="0" aria-label="' + esc(title) + '" data-tooltip="' + esc(title) + '"' : ' title="' + esc(title) + '"';
+      return '<div class="ring-item' + (item.exactPercent ? ' relay-ring' : '') + '"' + attrs + '>'
         + '<div class="ring" style="--pct:' + dashPct + '">'
-        + '<svg viewBox="0 0 40 40">'
+        + '<svg viewBox="0 0 40 40" aria-hidden="true">'
         + '<circle class="ring-track" cx="20" cy="20" r="17"></circle>'
-        + '<circle class="ring-fill ' + cls + '" cx="20" cy="20" r="17"></circle>'
+        + (unknown || (item.exactPercent && pct === 0) ? '' : '<circle class="ring-fill ' + cls + '" cx="20" cy="20" r="17"></circle>')
         + extras + '</svg>'
         + '<div class="ring-center">'
         + '<span class="rc-label">' + label + '</span>'
         + '<span class="rc-pct">' + pctShow + '</span>'
-        + valueHtml + '</div></div></div>';
+        + valueHtml + '</div></div>' + (item.caption ? '<span class="relay-ring-caption">' + esc(item.caption) + '</span>' : '') + '</div>';
     }
 
     // 把任意平台账号的用量统一抽成「环」数组
@@ -681,63 +683,43 @@ function cardHeaderStatus(button, name, status) {
       return maxPct(limits.filter(function(l) { return l.unit === 3 || l.unit === 6; }));
     }
 
-    function applyFilterSort(data) {
+    function dashboardSortValues(row, mode) {
+      var relayItem = row.item;
+      if (mode === 'tension') return [relayItem ? relayMaxPct(relayItem) : getAccMaxPct(row.acc)];
+      var snapshot = relayItem ? relayTelemetryFor(relayItem.key) : null;
+      var name = row.acc && row.acc.name;
+      var weight = relayItem ? snapshot && snapshot.weight : name && weightsMap[name];
+      if (mode === 'weight') return [weight];
+      var cap = relayItem ? snapshot && snapshot.capacity : name && capacityMap[name];
+      return cap && Number.isFinite(cap.current) ? [cap.current, cap.total, weight] : [];
+    }
+
+    function sortDashboardRows(rows) {
+      if (_sortMode === 'default') return rows;
+      var mode = _sortMode.split('-')[0], asc = _sortMode.endsWith('-asc');
+      return rows.map(function(row) { return { row: row, values: dashboardSortValues(row, mode) }; }).sort(function(a, b) {
+        for (var i = 0; i < Math.max(a.values.length, b.values.length); i++) {
+          var av = a.values[i], bv = b.values[i];
+          var hasA = Number.isFinite(av) && av >= 0, hasB = Number.isFinite(bv) && bv >= 0;
+          if (hasA !== hasB) return hasA ? -1 : 1;
+          if (hasA && av !== bv) return asc ? av - bv : bv - av;
+        }
+        return (a.row.origIdx ?? Infinity) - (b.row.origIdx ?? Infinity) || 0;
+      }).map(function(entry) { return entry.row; });
+    }
+
+    function applyFilterSort(data, deferSort) {
       var arr = data.map(function(a, i) { return { acc: a, origIdx: (a && a.index != null) ? a.index : i }; });
       if (_filterPlatforms.length) {
-        arr = arr.filter(function(x) {
-          return _filterPlatforms.indexOf((x.acc && x.acc.platform) || 'glm') >= 0;
-        });
+        arr = arr.filter(function(x) { return _filterPlatforms.indexOf((x.acc && x.acc.platform) || 'glm') >= 0; });
       }
       if (_sortMode === 'default' && typeof scheduleGroupsEnabled === 'function' && scheduleGroupsEnabled()) {
-        arr.sort(function(a,b) {
+        return arr.sort(function(a,b) {
           var ra = schedulerRow(a.acc.name), rb = schedulerRow(b.acc.name);
           return (ra ? ra.priority : 10000) - (rb ? rb.priority : 10000) || a.origIdx - b.origIdx;
         });
       }
-      if (_sortMode === 'tension-desc' || _sortMode === 'tension-asc') {
-        var asc = _sortMode === 'tension-asc';
-        arr.sort(function(a, b) {
-          var pa = getAccMaxPct(a.acc), pb = getAccMaxPct(b.acc);
-          // 请求失败的卡（pct = -1）始终排到最后
-          if (pa < 0 && pb < 0) return a.origIdx - b.origIdx;
-          if (pa < 0) return 1;
-          if (pb < 0) return -1;
-          if (pa !== pb) return asc ? (pa - pb) : (pb - pa);
-          return a.origIdx - b.origIdx;
-        });
-      }
-      if (_sortMode === 'weight-desc' || _sortMode === 'weight-asc') {
-        var wasc = _sortMode === 'weight-asc';
-        arr.sort(function(a, b) {
-          var wa = (a.acc && weightsMap[a.acc.name] != null) ? weightsMap[a.acc.name] : -1;
-          var wb = (b.acc && weightsMap[b.acc.name] != null) ? weightsMap[b.acc.name] : -1;
-          // 无权重数据的卡(非管理员 / 未加载)排到最后
-          if (wa < 0 && wb < 0) return a.origIdx - b.origIdx;
-          if (wa < 0) return 1;
-          if (wb < 0) return -1;
-          if (wa !== wb) return wasc ? (wa - wb) : (wb - wa);
-          return a.origIdx - b.origIdx;
-        });
-      }
-      if (_sortMode === 'dispatch-desc' || _sortMode === 'dispatch-asc') {
-        var dasc = _sortMode === 'dispatch-asc';
-        arr.sort(function(a, b) {
-          var ca = (a.acc && capacityMap[a.acc.name]) || null;
-          var cb = (b.acc && capacityMap[b.acc.name]) || null;
-          // 无容量快照的卡（未匹配 sub2api 账号 / 游客）排到最后
-          if (!ca && !cb) return a.origIdx - b.origIdx;
-          if (!ca) return 1;
-          if (!cb) return -1;
-          // 排序规则：当前调度中 → 总负载上限 → 权重（tiebreak 逐级下沉）
-          if (ca.current !== cb.current) return dasc ? (ca.current - cb.current) : (cb.current - ca.current);
-          if (ca.total !== cb.total) return dasc ? (ca.total - cb.total) : (cb.total - ca.total);
-          var wa = weightsMap[a.acc.name] != null ? weightsMap[a.acc.name] : -1;
-          var wb = weightsMap[b.acc.name] != null ? weightsMap[b.acc.name] : -1;
-          if (wa !== wb) return dasc ? (wa - wb) : (wb - wa);
-          return a.origIdx - b.origIdx;
-        });
-      }
-      return arr;
+      return deferSort ? arr : sortDashboardRows(arr);
     }
 
     // 固定顺序的常见平台 + 中转站返回的其他平台。
@@ -787,7 +769,7 @@ function cardHeaderStatus(button, name, status) {
       var visible = data.filter(function(a) { return a && (!_privacyMode || a.isPublic !== false); });
       var relayItems = relayVisibleUsage();
       renderPlatformFilters(data.filter(Boolean), relayItems);
-      var list = applyFilterSort(visible);
+      var list = applyFilterSort(visible, true);
       if (typeof filterScheduleCategories === 'function') list = filterScheduleCategories(list);
       var relayRows = relayDashboardRows(relayItems);
       var grid = document.getElementById('cardGrid');
@@ -797,14 +779,17 @@ function cardHeaderStatus(button, name, status) {
       var count = list.length + relayRows.length;
       var total = data.length + relayItems.length;
       if (countEl) countEl.textContent = total ? '共 ' + count + ' / ' + total + ' 个账号' : '';
-      if (!list.length || typeof renderScheduleGroups !== 'function' || !renderScheduleGroups(grid, list, isList)) {
-        grid.innerHTML = list.map(function(x) {
-          return isList ? renderListRowHTML(x.origIdx, x.acc) : renderCardHTML(x.origIdx, x.acc);
-        }).join('');
-      }
-      var relayHTML = relayRows.map(function(row) { return renderRelayUsageRow(row, isList); }).join('');
-      var statusHTML = dashboardStatusHTML(count > 0, visible.length + relayItems.length > 0);
-      if (relayHTML || statusHTML) grid.insertAdjacentHTML('beforeend', relayHTML + statusHTML);
+      var grouped = list.length && typeof scheduleGroupsEnabled === 'function' && scheduleGroupsEnabled()
+        && renderScheduleGroups(grid, sortDashboardRows(list), isList);
+      var rows = sortDashboardRows(grouped ? relayRows : list.concat(relayRows));
+      var html = rows.map(function(row) {
+        if (row.item) return renderRelayUsageRow(row, isList);
+        return isList ? renderListRowHTML(row.origIdx, row.acc) : renderCardHTML(row.origIdx, row.acc);
+      }).join('');
+      var status = dashboardStatusHTML(count > 0, visible.length + relayItems.length > 0);
+      if (!grouped) grid.innerHTML = html + status;
+      else if (html || status) grid.insertAdjacentHTML('beforeend', html + status);
+      syncRelaySubscriptionDetail();
     }
 
     function setFilter(p) {

@@ -37,6 +37,8 @@ const config = {
   sub2apiAccountsUrl,
   sub2apiAdminApiKey,
   relaySubscriptionUsageEnabled: !!sub2apiAccountsUrl && /^adm_sc_[A-Za-z0-9_-]+$/.test(sub2apiAdminApiKey),
+  relaySubscriptionTelemetryOptIn: process.env.SUB2API_ACCOUNTS_TELEMETRY === '1',
+  sub2apiAccountsSnapshotToken: (process.env.SUB2API_ACCOUNTS_SNAPSHOT_TOKEN || '').trim(),
   // 上面地址是否已配置(派生只读标记,供路由 gating 与 /api/features 使用)
   relayEnabled: !!(process.env.SUB2API_BASE_URL || '').trim(),
   // 中转站用户活动快照的 token 门禁（对应中转站 ACTIVITY_SNAPSHOT_TOKEN，未配置则不带）

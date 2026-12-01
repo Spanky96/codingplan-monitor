@@ -33,8 +33,37 @@ function accountTokenBadgeHTML(name) {
       : '今日Token' + (models.length ? '\n' + models.map(function(m) { return m + ' ' + fmtTokensMB(item.models[m]); }).join('\n') : ' 0');
     if (accountTokenError) tip += '\n刷新失败，显示最近一次统计';
   }
-  return '<span class="account-token' + (accountTokenError ? ' stale' : '') + '" tabindex="0" data-tooltip="' + esc(tip) + '">' + text + '</span>';
+  return renderAccountTokenBadge(text, tip, accountTokenError);
 }
+
+function renderAccountTokenBadge(text, tip, stale) {
+  return '<span class="account-token' + (stale ? ' stale' : '') + '" tabindex="0" data-tooltip="' + esc(tip) + '">' + text + '</span>';
+}
+
+function relayTodayTokens(tokens) {
+  if (!tokens || !(Date.now() < Date.parse(tokens.dayEnd))) return null;
+  return { total: tokens.total, models: tokens.models.slice().sort(function(a, b) {
+    return b.total - a.total || a.model.localeCompare(b.model);
+  }) };
+}
+
+function relayAccountTokenBadgeHTML(tokens) {
+  var today = relayTodayTokens(tokens);
+  var text = today ? fmtTokensMB(today.total) : '—';
+  var tip = today ? '今日Token ' + text + today.models.map(function(row) {
+    return '\n' + row.model + ' ' + fmtTokensMB(row.total);
+  }).join('') : '今日Token 暂无数据';
+  return renderAccountTokenBadge(text, tip, false);
+}
+
+function relayAccountTokenDetailHTML(tokens) {
+  var today = relayTodayTokens(tokens);
+  if (!today || !today.models.length) return '';
+  return '<ul class="relay-window-list relay-token-models">' + today.models.map(function(row) {
+    return '<li>' + esc(row.model) + ' <strong>' + fmtTokensMB(row.total) + '</strong></li>';
+  }).join('') + '</ul>';
+}
+
 function loadAccountTokens(force) {
   var requestId = ++accountTokenRequest, password = localStorage.getItem('glm_pwd');
   if (!password || !FEATURES.relayEnabled) { accountTokenData = null; accountTokenMap = {}; return; }

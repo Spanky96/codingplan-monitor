@@ -234,7 +234,10 @@
       activityUsageData = null;
       _activityDispatchError = false;
       _activityUsageError = false;
-      FEATURES = { ...FEATURES, relayViewerAllowed: false };
+      FEATURES = { ...FEATURES, relayViewerAllowed: false, relaySubscriptionTelemetryEnabled: false };
+      var badgeTip = document.getElementById('badgeTooltip'), capacityTip = document.getElementById('capTip');
+      if (badgeTip) { badgeTip.textContent = ''; badgeTip.classList.remove('visible'); }
+      if (capacityTip) { capacityTip.textContent = ''; capacityTip.style.display = 'none'; }
       ['activityDispatchList', 'activityRankList', 'activityLegend', 'activityTime',
         'activityDispatchSummary', 'activityTokenSummary'].forEach(function(id) { document.getElementById(id).innerHTML = ''; });
       document.getElementById('lastUpdated').textContent = '';
@@ -291,7 +294,9 @@
         .then(function(f) {
           if (!f || !isCurrentAdminSession(session)) return;
           FEATURES = { ...FEATURES, relayEnabled: f.relayEnabled === true,
-            relaySubscriptionUsageEnabled: f.relaySubscriptionUsageEnabled === true, relayViewerAllowed: f.relayViewerAllowed === true };
+            relaySubscriptionUsageEnabled: f.relaySubscriptionUsageEnabled === true,
+            relaySubscriptionTelemetryEnabled: f.relaySubscriptionTelemetryEnabled === true, relayViewerAllowed: f.relayViewerAllowed === true };
+          if (!canViewRelaySubscriptionTelemetry()) resetRelayTelemetry();
           activityApplyVisibility();
           if (typeof f.privacyForced === 'boolean') applyPrivacyForced(f.privacyForced);
         })
@@ -312,14 +317,24 @@
     }
     // 先拉功能开关+隐私标记再加载主数据。
     reloadDashboardSession();
-    setInterval(function(){ loadData(); }, 5 * 60 * 1000);
+    setInterval(function(){
+      loadLocalUsage();
+      loadWeights();
+      if (typeof loadScheduler === 'function') loadScheduler();
+    }, RELAY_USAGE_INTERVAL_MS);
     setInterval(function(){ if (isAdmin() && FEATURES.relayEnabled && !document.hidden) loadAccountTokens(); }, 60000);
-    // 容量快照轻量（后端 5s 缓存）：管理员打开页面时 30s 刷新一次胶囊
-    setInterval(function(){ if (isAdmin() && accountsData.length) loadCapacity(); }, 30 * 1000);
+    // Imported telemetry has its own short cadence, even with no local accounts.
+    setInterval(function(){
+      if (isAdmin() && accountsData.length) loadCapacity();
+      pollRelayTelemetry();
+    }, RELAY_TELEMETRY_INTERVAL_MS);
     setInterval(function(){ if (canViewRelayActivity() && !_activityCollapsed && !document.hidden) loadActivityDispatch(); }, 15 * 1000);
     setInterval(function(){ if (canViewRelayActivity() && !document.hidden) loadActivityUsage(); }, 5 * 60 * 1000);
     document.addEventListener('visibilitychange', function() {
-      if (!document.hidden && canViewRelayActivity()) {
+      if (document.hidden) return;
+      pollRelayUsage();
+      pollRelayTelemetry();
+      if (canViewRelayActivity()) {
         if (isAdmin()) loadAccountTokens();
         if (!_activityCollapsed) loadActivityDispatch();
         loadActivityUsage();

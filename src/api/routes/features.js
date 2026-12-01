@@ -10,6 +10,7 @@ module.exports = function(app) {
         res.json({
             relayEnabled: config.relayEnabled,
             relaySubscriptionUsageEnabled: config.relaySubscriptionUsageEnabled,
+            relaySubscriptionTelemetryEnabled: config.relayEnabled && config.relaySubscriptionUsageEnabled && config.relaySubscriptionTelemetryOptIn,
             relayViewerAllowed: config.relayEnabled && privacy.canViewRelayActivity(req),
             modelsGatewayUrl: config.modelsGatewayUrl,
             privacyForced: privacy.forcedPrivacy(req)

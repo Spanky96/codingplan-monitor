@@ -14,7 +14,10 @@ var path = require('node:path');
 var fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'glm-usage-gating-on-'));
 
 process.env.SUB2API_BASE_URL = 'http://sub2api.example:8090/';
+process.env.SUB2API_ACCOUNTS_BASE_URL = '';
 process.env.SUB2API_ADMIN_API_KEY = '';
+process.env.SUB2API_ACCOUNTS_TELEMETRY = '1';
+process.env.SUB2API_ACCOUNTS_SNAPSHOT_TOKEN = '';
 process.env.MODELS_GATEWAY_URL = 'https://gw.example/v1';
 process.env.CREDENTIALS_EXPORT = '1';
 process.env.PRIVACY_MODE = '';
@@ -29,7 +32,7 @@ var config = require('../src/config');
 function captureRoutes() {
     var routes = {};
     var app = {};
-    ['get', 'post', 'put', 'delete'].forEach(function(method) {
+    ['get', 'post', 'put', 'patch', 'delete'].forEach(function(method) {
         app[method] = function(route) {
             routes[method + ' ' + route] = Array.prototype.slice.call(arguments, 1);
         };
@@ -61,5 +64,8 @@ test('features endpoint reports enabled state and gateway url', function() {
     var handler = routes['get /api/features'][0];
     var res = mockRes();
     handler({}, res);
-    assert.deepEqual(res.body, { relayEnabled: true, modelsGatewayUrl: 'https://gw.example/v1', privacyForced: false, relayViewerAllowed: false, relaySubscriptionUsageEnabled: false });
+    assert.deepEqual(res.body, {
+        relayEnabled: true, modelsGatewayUrl: 'https://gw.example/v1', privacyForced: false, relayViewerAllowed: false,
+        relaySubscriptionUsageEnabled: false, relaySubscriptionTelemetryEnabled: false,
+    });
 });

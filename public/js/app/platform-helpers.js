@@ -1,6 +1,29 @@
 // ============ 平台渲染辅助(卡片行/环形/百分比,按平台)============
     // ============ 卡片渲染 ============
 
+    function renderSegmentedUsageBar(pct, segments, options) {
+      var today = options && options.today;
+      var barPct = today ? today.to : pct;
+      var color = getColorClass(pct);
+      var segPct = 100 / segments;
+      var segHtml = '';
+      for (var i = 0; i < segments; i++) {
+        var segStart = i * segPct;
+        var fillW = Math.max(0, Math.min(100, (barPct - segStart) * 100 / segPct));
+        var todayStart = today ? Math.max(0, Math.min(100, (today.from - segStart) * 100 / segPct)) : 0;
+        var pastW = Math.min(fillW, todayStart);
+        var stripe = pastW > 0 ? '<i class="seg-past" style="left:0;width:' + pastW + '%"></i>' : '';
+        var charge = options && options.charge && color !== 'fill-exhausted' && fillW > todayStart
+          ? '<i class="seg-charge" style="left:' + todayStart + '%;width:' + (fillW - todayStart) + '%"></i>' : '';
+        var fill = Number.isFinite(pct) ? '<div class="seg-fill ' + color + '" style="width:' + fillW + '%"></div>' : '';
+        segHtml += '<div class="seg">' + fill + stripe + charge + '</div>';
+      }
+      var theoPct = options && options.theoPct;
+      var attrs = today ? ' tabindex="0" data-tooltip="' + esc(today.tip) + '" aria-label="' + esc(today.tip) + '"' : '';
+      return '<div class="limit-bar-wrap"' + attrs + '><div class="limit-bar-seg">' + segHtml + '</div>'
+        + (Number.isFinite(theoPct) && theoPct >= 0 ? '<div class="theo-marker" style="left:' + theoPct + '%"></div>' : '') + '</div>';
+    }
+
     function renderLimitRow(limit, weeklyDay) {
       if (limit._unlimited) {
         return '<div class="limit-row"><div class="limit-label"><span class="limit-name">' + getLimitLabel(limit) + '</span><span class="limit-value" style="color:#52c41a">∞</span></div></div>';
@@ -17,39 +40,10 @@
 
       if (segments > 0) {
         var today = glmWeeklyDay(limit, weeklyDay);
-        var barPct = today ? today.to : pct;
-        var segPct = 100 / segments;
-        var segHtml = '';
-        for (var i = 0; i < segments; i++) {
-          var segStart = i * segPct;
-          var segEnd = (i + 1) * segPct;
-          var fillW = 0;
-          if (barPct >= segEnd) fillW = 100;
-          else if (barPct > segStart) fillW = ((barPct - segStart) / segPct) * 100;
-          var todayStart = today ? Math.max(0, Math.min(100, (today.from - segStart) * 100 / segPct)) : 0;
-          var pastW = Math.min(fillW, todayStart);
-          var stripe = pastW > 0 ? '<i class="seg-past" style="left:0;width:' + pastW + '%"></i>' : '';
-          // 充电扫光:周条照「今日增量」,5 小时条照整段填充;窗口耗尽(紫色)时不加
-          var charge = '';
-          if (getColorClass(pct) !== 'fill-exhausted') {
-            var chargeL = today ? todayStart : 0;
-            if (fillW > chargeL) charge = '<i class="seg-charge" style="left:' + chargeL + '%;width:' + (fillW - chargeL) + '%"></i>';
-          }
-          segHtml += '<div class="seg"><div class="seg-fill ' + getColorClass(pct) + '" style="width:' + fillW + '%"></div>' + stripe + charge + '</div>';
-        }
-
-        // Theoretical usage: based on nextResetTime; advances only inside work hours (Mon–Fri 08:00–18:00)
-        var theoPct = -1;
-        if (limit.nextResetTime) {
-          var periodMs = limit.unit === 3 ? GLM_PERIOD_5H_MS : GLM_PERIOD_WEEK_MS;
-          theoPct = glmTheoPct(limit.nextResetTime, periodMs);
-        }
-
-        var barHtml = '<div class="limit-bar-wrap"' + (today ? ' tabindex="0" data-tooltip="' + esc(today.tip) + '" aria-label="' + esc(today.tip) + '"' : '') + '><div class="limit-bar-seg">' + segHtml + '</div>';
-        if (theoPct >= 0) {
-          barHtml += '<div class="theo-marker" style="left:' + theoPct + '%"></div>';
-        }
-        barHtml += '</div>';
+        // Theoretical usage advances only inside GLM work hours.
+        var periodMs = limit.unit === 3 ? GLM_PERIOD_5H_MS : GLM_PERIOD_WEEK_MS;
+        var theoPct = limit.nextResetTime ? glmTheoPct(limit.nextResetTime, periodMs) : -1;
+        var barHtml = renderSegmentedUsageBar(pct, segments, { today: today, theoPct: theoPct, charge: true });
 
         // Tension based on actual vs theoretical
         var tensionHtml = '';

@@ -10,7 +10,7 @@ const index = readFileSync(join(publicDir, 'index.html'), 'utf8');
 const subscriptions = '/api/relay/subscriptions';
 const usage = subscriptions + '/usage';
 const directory = '/api/relay/accounts';
-const reset = '2026-12-01T17:00:00.000Z';
+const reset = new Date(Date.now() + 5 * 60 * 60_000).toISOString();
 const local = { index: 7, platform: 'glm', name: 'Same name', isPublic: true };
 const remote = {
     key: 'r_opaque', source: 'relay', platform: 'openai', name: local.name,
@@ -133,7 +133,8 @@ test('relay-only dashboard supports privacy, stale states and manual refresh', a
     const { ui, el, calls } = harness({ routes: { '/api/usage': ok([]), [usage]: ok({ items }) } });
     await turn();
     assert.match(el('cardGrid').innerHTML, /Server alias/);
-    assert.match(el('cardGrid').innerHTML, /缓存/);
+    assert.doesNotMatch(el('cardGrid').innerHTML, /缓存/);
+    assert.match(el('cardGrid').innerHTML, /42\.5%/);
     assert.match(el('cardGrid').innerHTML, /获取失败/);
     assert.doesNotMatch(el('cardGrid').innerHTML, /Raw private/);
     ui.applyPrivacyForced(true);
@@ -342,11 +343,11 @@ test('only admins can refresh subscriptions and an invalid cached admin session 
         [usage]: ({ headers }) => ok({ items: headers['X-Auth-Password']
             ? [{ ...remote, name: 'Private relay', isPublic: false }]
             : [{ ...remote, name: 'Public alias', isPublic: undefined, privacyMasked: true }] }),
-        [usage + '?force=1']: error(401)
+        [subscriptions + '/refresh']: () => error(401)
     } });
     await turn();
-    assert.match(el('cardGrid').innerHTML, /relay-usage-refresh[^>]*onclick="loadRelayUsage\(true\)"/);
-    await ui.loadRelayUsage(true);
+    assert.match(el('cardGrid').innerHTML, /relay-usage-refresh[^>]*onclick="refreshRelaySubscription\(this\.dataset\.key\)"/);
+    await ui.refreshRelaySubscription('r_opaque');
     await turn();
     assert.equal(storage.has('glm_pwd'), false);
     assert.match(el('cardGrid').innerHTML, /Public alias/);
@@ -407,7 +408,8 @@ test('nullable windows and safe server reason labels are distinct from real usag
     assert.match(el('cardGrid').innerHTML, /Antigravity[^]*中转站账号不可用/);
     assert.match(el('cardGrid').innerHTML, /Grok[^]*无用量读取权限/);
     assert.match(el('cardGrid').innerHTML, /暂无法验证读取权限/);
-    assert.match(el('cardGrid').innerHTML, /99%[^]*已到重置时间/);
+    assert.match(el('cardGrid').innerHTML, /5 小时[^]*—[^]*已到重置时间/);
+    assert.doesNotMatch(el('cardGrid').innerHTML, /99%/);
     assert.match(el('cardGrid').innerHTML, /Flash · 每日[^]*5%[^]*调用 4/);
     assert.doesNotMatch(el('cardGrid').innerHTML, /Invalid Date/);
 });

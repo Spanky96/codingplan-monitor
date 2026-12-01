@@ -4,16 +4,25 @@ const express = require('express');
 const config = require('../../config');
 const { checkAuth, isAuthed } = require('../auth');
 const privacy = require('../privacy');
-const { isId } = require('../relay-subscription-data');
+const { isId, isSubscriptionKey } = require('../relay-subscription-data');
 const { createSubscriptionStore } = require('../relay-subscription-store');
 const { createRelaySubscriptionClient, RelayRequestError, PAGE_SIZE } = require('../relay-subscription-client');
 const { createSubscriptionUsage } = require('../relay-subscription-usage');
+const { createSubscriptionTelemetry } = require('../relay-subscription-telemetry');
 
 const ACCOUNTS_ROUTE = '/api/relay/accounts';
 const SUBSCRIPTIONS_ROUTE = '/api/relay/subscriptions';
 const MAX_SEARCH_LENGTH = 100;
 const MAX_PAGE = Math.floor(2_147_483_647 / PAGE_SIZE);
 const parseJson = express.json({ limit: '2kb' });
+
+function parseBody(req, res, next) {
+    parseJson(req, res, error => error ? res.status(400).json({ error: '账号参数无效' }) : next());
+}
+
+function subscriptionId(raw) {
+    return /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+}
 
 function adminRecord({ id, name, platform, type, isPublic }) {
     return { id, name, platform, type, isPublic };
@@ -78,9 +87,7 @@ function registerManager(app, store, client, usage) {
         res.json({ items: store.list().map(adminRecord) });
     }));
 
-    app.post(SUBSCRIPTIONS_ROUTE, adminMiddleware, enableImport, (req, res, next) => {
-        parseJson(req, res, error => error ? res.status(400).json({ error: '账号参数无效' }) : next());
-    }, responseHandler(async (req, res) => {
+    app.post(SUBSCRIPTIONS_ROUTE, adminMiddleware, enableImport, parseBody, responseHandler(async (req, res) => {
         const body = req.body;
         if (!body || !isId(body.id) || (body.isPublic !== undefined && typeof body.isPublic !== 'boolean')) {
             return res.status(400).json({ error: '账号 ID 或可见性无效' });
@@ -90,13 +97,59 @@ function registerManager(app, store, client, usage) {
         res.status(added ? 201 : 200).json({ success: true, alreadyImported: !added });
     }));
 
+    app.patch(SUBSCRIPTIONS_ROUTE + '/:id', adminMiddleware, enableImport, parseBody, responseHandler((req, res) => {
+        const id = subscriptionId(req.params.id);
+        if (!isId(id) || typeof req.body?.isPublic !== 'boolean') {
+            return res.status(400).json({ error: '账号 ID 或可见性无效' });
+        }
+        if (!store.setPublic(id, req.body.isPublic)) return res.status(404).json({ error: '未找到监控关联' });
+        res.json({ success: true });
+    }));
+
     app.delete(SUBSCRIPTIONS_ROUTE + '/:id', adminMiddleware, enableImport, responseHandler((req, res) => {
-        const id = /^[1-9]\d*$/.test(req.params.id) ? Number(req.params.id) : NaN;
+        const id = subscriptionId(req.params.id);
         if (!isId(id)) return res.status(400).json({ error: '账号 ID 无效' });
         const key = store.remove(id);
         if (!key) return res.status(404).json({ error: '未找到监控关联' });
         usage.remove(key);
         res.json({ success: true });
+    }));
+}
+
+function registerMonitoring(app, store, usage) {
+    app.post(SUBSCRIPTIONS_ROUTE + '/refresh', adminMiddleware, parseBody, responseHandler(async (req, res) => {
+        const key = req.body?.key;
+        if (!isSubscriptionKey(key)) return res.status(400).json({ error: '监控标识无效' });
+        const row = store.list().find(link => link.key === key);
+        if (!row) return res.status(404).json({ error: '未找到监控关联' });
+        const readings = await usage.get([row], true, { manual: true });
+        const current = store.list().find(link => link.key === key);
+        if (!current) return res.status(404).json({ error: '未找到监控关联' });
+        const [item] = dashboardRecords([current], readings, { admin: true, masked: false });
+        res.json({ item });
+    }));
+
+    app.get(SUBSCRIPTIONS_ROUTE + '/usage', dashboardMiddleware, responseHandler(async (req, res) => {
+        const admin = isAuthed(req);
+        const visible = row => admin || row.isPublic;
+        const rows = store.list().filter(visible);
+        const readings = await usage.get(rows, admin && req.query.force === '1');
+        // Re-check after I/O so an unlinked row cannot reappear from an in-flight request.
+        const current = store.list().filter(row => visible(row) && readings.has(row.key));
+        const masked = !admin && privacy.forcedPrivacy({ headers: req.headers, socket: req.socket, connection: req.connection });
+        res.json({ items: dashboardRecords(current, readings, { admin, masked }) });
+    }));
+}
+
+function registerTelemetry(app, store, client) {
+    const telemetry = createSubscriptionTelemetry({
+        baseUrl: config.sub2apiAccountsUrl, client, token: config.sub2apiAccountsSnapshotToken,
+        allowLoopback: config.nodeEnv === 'test'
+    });
+    app.get(SUBSCRIPTIONS_ROUTE + '/telemetry', adminMiddleware, responseHandler(async (req, res) => {
+        const result = await telemetry.get(store.list());
+        const linked = new Set(store.list().map(row => row.key));
+        res.json({ items: result.filter(row => linked.has(row.key)) });
     }));
 }
 
@@ -108,15 +161,6 @@ module.exports = function registerRelaySubscriptions(app) {
     const usage = createSubscriptionUsage(client);
     registerManager(app, store, client, usage);
     if (!config.relaySubscriptionUsageEnabled) return;
-
-    app.get(SUBSCRIPTIONS_ROUTE + '/usage', dashboardMiddleware, responseHandler(async (req, res) => {
-        const admin = isAuthed(req);
-        const visible = row => admin || row.isPublic;
-        const rows = store.list().filter(visible);
-        const readings = await usage.get(rows, admin && req.query.force === '1');
-        // Re-check after I/O so an unlinked row cannot reappear from an in-flight request.
-        const visibleKeys = new Set(store.list().filter(visible).map(row => row.key));
-        const masked = !admin && privacy.forcedPrivacy({ headers: req.headers, socket: req.socket, connection: req.connection });
-        res.json({ items: dashboardRecords(rows.filter(row => visibleKeys.has(row.key)), readings, { admin, masked }) });
-    }));
+    registerMonitoring(app, store, usage);
+    if (config.relaySubscriptionTelemetryOptIn) registerTelemetry(app, store, client);
 };

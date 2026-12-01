@@ -43,6 +43,15 @@ function createSubscriptionStore(accountsFile, baseUrl) {
             write([...items, next]);
             return true;
         },
+        setPublic(id, isPublic) {
+            const items = read();
+            const existing = items.find(item => belongsToRelay(item) && item.id === id);
+            if (!existing) return false;
+            if (existing.isPublic !== isPublic) {
+                write(items.map(item => item === existing ? { ...item, isPublic } : item));
+            }
+            return true;
+        },
         remove(id) {
             const items = read();
             const removed = items.find(item => belongsToRelay(item) && item.id === id);

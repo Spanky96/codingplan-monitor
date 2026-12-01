@@ -44,6 +44,13 @@ function createRelaySubscriptionClient(baseUrl, apiKey, { allowLoopback = false 
         }
     }
 
+    async function accountRecord(id, signal) {
+        const data = await request(ACCOUNTS_PATH + '/' + id, undefined, signal);
+        const metadata = accountMetadata(data);
+        if (!metadata || metadata.id !== id) throw requestFailed();
+        return { metadata, data };
+    }
+
     return {
         async discover(page, search) {
             const query = new URLSearchParams({ page, page_size: PAGE_SIZE });
@@ -54,9 +61,11 @@ function createRelaySubscriptionClient(baseUrl, apiKey, { allowLoopback = false 
             return { items: data.items.map(accountMetadata).filter(Boolean), page, pages: data.pages, total: data.total };
         },
         async account(id) {
-            const metadata = accountMetadata(await request(ACCOUNTS_PATH + '/' + id));
-            if (!metadata || metadata.id !== id) throw requestFailed();
-            return metadata;
+            return (await accountRecord(id)).metadata;
+        },
+        async telemetryMetadata(id, signal) {
+            const { metadata, data } = await accountRecord(id, signal);
+            return { ...metadata, priority: data.priority, concurrency: data.concurrency, schedulable: data.schedulable };
         },
         async usage(ids, signal) {
             const result = await request(ACCOUNTS_PATH + '/usage/batch', { account_ids: ids, force: false }, signal);
