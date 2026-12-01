@@ -16,6 +16,7 @@ var path = require('node:path');
 var fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'glm-usage-gating-'));
 
 process.env.SUB2API_BASE_URL = '';
+process.env.SUB2API_ADMIN_API_KEY = '';
 process.env.RELAY_SNAPSHOT_TOKEN = '';
 process.env.MODELS_GATEWAY_URL = '';
 process.env.CREDENTIALS_EXPORT = '';
@@ -74,5 +75,5 @@ test('features endpoint reports disabled state', function() {
     var handler = routes['get /api/features'][0];
     var res = mockRes();
     handler({}, res);
-    assert.deepEqual(res.body, { relayEnabled: false, modelsGatewayUrl: '', privacyForced: false, relayViewerAllowed: false });
+    assert.deepEqual(res.body, { relayEnabled: false, modelsGatewayUrl: '', privacyForced: false, relayViewerAllowed: false, relaySubscriptionUsageEnabled: false });
 });

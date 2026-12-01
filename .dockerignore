@@ -8,6 +8,8 @@ npm-debug.log
 .env.*
 !.env.example
 accounts.json
+*.relay-subscriptions.json
+*.relay-subscriptions.json.*.tmp
 scheduler-state.json
 scheduler-state.json.tmp
 usage-cache.json

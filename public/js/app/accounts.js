@@ -2,25 +2,21 @@
 
     function submitPassword() {
       var pwd = document.getElementById('pwdInput').value;
+      var session = captureAdminSession();
       fetch(API_PREFIX + '/api/auth', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({password: pwd}) })
         .then(function(r) { return r.json().then(function(d) { return { status: r.status, data: d }; }); })
         .then(function(res) {
+          if (!isCurrentAdminSession(session)) return;
           var d = res.data;
           if (d.success) {
             localStorage.setItem('glm_pwd', pwd);
+            document.getElementById('pwdInput').value = '';
             closeModal('pwdOverlay');
             var next = _pendingAuth;
             _pendingAuth = null;
-            // 登录即管理员:重取隐私标记(外网强制态随之解除)并刷新为明文数据
-            refreshPrivacyState();
-            loadData();
-            loadExpire();
-            if (FEATURES.relayEnabled) {
-              activityApplyVisibility();   // 登录成功后显示实时活动面板(配置了中转站才启用)
-              loadActivityDispatch();
-              loadActivityUsage();
-            }
-            if (next) { next(); }
+            resetAdminView();
+            // 先取得管理员功能标记，再继续打开管理表单。
+            reloadDashboardSession(next);
           } else {
             // 429=连续错误被封禁 15 分钟；其余为普通密码错误
             document.getElementById('pwdError').textContent = d.error || '密码错误';
@@ -91,25 +87,43 @@
     var _svgGrip = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></svg>';
 
     function renderMgmtList() {
+      if (!isAdmin()) return;
+      invalidateRelayMgmt();
+      var context = relayMgmtContext();
+      var body = document.getElementById('mgmtBody');
       document.getElementById('mgmtTitle').textContent = _mgmtIpSelect ? '账号管理 · 勾选账号设置 IP' : '账号管理';
       document.getElementById('mgmtBatchIpBtn').style.display = _mgmtIpSelect ? 'none' : '';
-      fetch(API_PREFIX + '/api/accounts', { headers: authHeaders() })
-        .then(function(r) { if (r.status===401){localStorage.removeItem('glm_pwd');alert('密码已失效');closeModal('mgmtOverlay');refreshPrivacyState();loadData();loadExpire();return null;} return r.json(); })
-        .then(function(accounts) {
-          if (!accounts) return;
-          if (_mgmtIpSelect) { renderMgmtIpSelectList(accounts); return; }
-          var html = '';
-          if (!accounts.length) html += '<div style="text-align:center;padding:24px;color:var(--text-mute);font-size:13px">暂无账号</div>';
-          accounts.forEach(function(a, i) {
-            html += '<div class="acct-item" draggable="true" data-idx="'+i+'"><div class="drag-handle" title="拖动排序">' + _svgGrip + '</div>'
-              + '<div class="acct-info"><div class="acct-name">' + platformTag(a.platform || 'glm', null, a.alias) + ' ' + esc(a.name||'未命名') + '</div>'
-              + '<div class="acct-meta">' + esc(a.responsiblePerson||'') + (a.phone?' &middot; '+esc(a.phone):'') + '</div></div>'
-              + '<div class="acct-actions"><button class="btn-sm" onclick="editAccount('+i+')">编辑</button><button class="btn-sm danger" onclick="deleteAccount('+i+')">删除</button></div></div>';
-          });
-          html += '<button class="btn-add" onclick="showForm(-1)">+ 新增账号</button>';
-          document.getElementById('mgmtBody').innerHTML = html;
-          initDragSort();
-        });
+      var relaySection = !_mgmtIpSelect && canManageRelaySubscriptions()
+        ? '<section class="relay-management"><h4>Sub2API 订阅监控</h4><p id="relayMgmtMessage" role="status" class="relay-mgmt-note"></p>'
+          + '<div id="relayMgmtList">正在加载监控…</div></section>' : '';
+      body.innerHTML = '<div id="localMgmtList">正在加载账号…</div>' + relaySection
+        + (_mgmtIpSelect ? '' : '<button class="btn-add" onclick="showForm(-1)">+ 新增账号</button>');
+      if (relaySection) loadRelayManagement();
+      return loadLocalManagement(context);
+    }
+
+    async function loadLocalManagement(context) {
+      var list = document.getElementById('localMgmtList');
+      try {
+        var response = await fetch(API_PREFIX + '/api/accounts', { headers: authHeaders() });
+        if (!isCurrentRelayMgmt(context)) return;
+        if (response.status === 401) { logoutAdmin(); alert('密码已失效'); return; }
+        if (!response.ok) throw new Error('Local accounts unavailable');
+        var accounts = await response.json();
+        if (!isCurrentRelayMgmt(context)) return;
+        if (_mgmtIpSelect) { renderMgmtIpSelectList(accounts); return; }
+        list.innerHTML = accounts.map(renderLocalMgmtRow).join('') || '<p class="relay-mgmt-note">暂无本地账号</p>';
+        initDragSort();
+      } catch (error) {
+        if (isCurrentRelayMgmt(context)) list.textContent = '无法加载本地账号，请重新打开账号管理。';
+      }
+    }
+
+    function renderLocalMgmtRow(a, i) {
+      return '<div class="acct-item" draggable="true" data-idx="'+i+'"><div class="drag-handle" title="拖动排序">' + _svgGrip + '</div>'
+        + '<div class="acct-info"><div class="acct-name">' + platformTag(a.platform || 'glm', null, a.alias) + ' ' + esc(a.name||'未命名') + '</div>'
+        + '<div class="acct-meta">' + esc(a.responsiblePerson||'') + (a.phone?' &middot; '+esc(a.phone):'') + '</div></div>'
+        + '<div class="acct-actions"><button class="btn-sm" onclick="editAccount('+i+')">编辑</button><button class="btn-sm danger" onclick="deleteAccount('+i+')">删除</button></div></div>';
     }
 
     // 勾选模式列表:仅智谱账号可勾选,其余置灰禁用;此模式下不提供编辑/排序,避免误触
@@ -157,33 +171,52 @@
         el.addEventListener('drop', function(e) {
           e.preventDefault();
           el.classList.remove('drag-over');
-          var targetIdx = parseInt(el.dataset.idx);
-          if (_dragSrcIdx === null || _dragSrcIdx === targetIdx) return;
-          // 从服务端拿最新数据做重排
-          fetch(API_PREFIX + '/api/accounts', { headers: authHeaders() })
-            .then(function(r){ return r.json(); })
-            .then(function(accounts) {
-              var moved = accounts.splice(_dragSrcIdx, 1)[0];
-              accounts.splice(targetIdx, 0, moved);
-              return fetch(API_PREFIX + '/api/accounts', { method: 'PUT', headers: authHeaders(), body: JSON.stringify(accounts) });
-            })
-            .then(function(r){ return r.json(); })
-            .then(function(d) {
-              if (d.error) { alert('排序失败: ' + d.error); return; }
-              renderMgmtList();
-              loadData();
-              loadExpire();
-            });
+          var sourceIdx = _dragSrcIdx;
+          var targetIdx = Number(el.dataset.idx);
+          if (!Number.isSafeInteger(sourceIdx) || !Number.isSafeInteger(targetIdx) || sourceIdx === targetIdx) return;
+          reorderLocalAccounts(sourceIdx, targetIdx);
         });
       });
     }
 
+    async function reorderLocalAccounts(sourceIdx, targetIdx) {
+      if (!isAdmin()) return;
+      var context = relayMgmtContext();
+      try {
+        var response = await fetch(API_PREFIX + '/api/accounts', { headers: authHeaders() });
+        if (!isCurrentRelayMgmt(context)) return;
+        if (!response.ok) throw new Error('Local accounts unavailable');
+        var accounts = await response.json();
+        if (!isCurrentRelayMgmt(context) || !Array.isArray(accounts) || !accounts[sourceIdx] || !accounts[targetIdx]) return;
+        var reordered = accounts.toSpliced(sourceIdx, 1).toSpliced(targetIdx, 0, accounts[sourceIdx]);
+        var saved = await fetch(API_PREFIX + '/api/accounts', { method: 'PUT', headers: authHeaders(), body: JSON.stringify(reordered) });
+        if (!isCurrentRelayMgmt(context)) return;
+        if (!saved.ok) throw new Error('Local account order not saved');
+        renderMgmtList();
+        loadData();
+        loadExpire();
+      } catch (error) {
+        if (isCurrentRelayMgmt(context)) alert('排序失败，请重新打开账号管理后重试。');
+      }
+    }
+
     function showForm(idx) {
+      if (!isAdmin()) return;
+      invalidateRelayMgmt();
       editingIndex = idx;
       document.getElementById('mgmtTitle').textContent = idx >= 0 ? '编辑账号' : '新增账号';
-      if (idx >= 0) {
-        fetch(API_PREFIX + '/api/accounts',{headers:authHeaders()}).then(function(r){return r.json()}).then(function(a){renderForm(a[idx]||{})});
-      } else { renderForm({}); }
+      if (idx < 0) { renderForm({}); return; }
+      var context = relayMgmtContext();
+      fetch(API_PREFIX + '/api/accounts', { headers: authHeaders() }).then(function(response) {
+        if (!isCurrentRelayMgmt(context)) return null;
+        if (response.status === 401) { logoutAdmin(); return null; }
+        if (!response.ok) throw new Error('Local accounts unavailable');
+        return response.json();
+      }).then(function(accounts) {
+        if (accounts && isCurrentRelayMgmt(context)) renderForm(accounts[idx] || {});
+      }).catch(function() {
+        if (isCurrentRelayMgmt(context)) alert('无法加载账号，请稍后重试。');
+      });
     }
 
     function renderForm(a) {
@@ -199,7 +232,7 @@
       var minimaxDisp = platform === 'minimax' ? '' : 'none';
       var stepfunDisp = platform === 'stepfun' ? '' : 'none';
       var zenmuxDisp = platform === 'zenmux' ? '' : 'none';
-      document.getElementById('mgmtBody').innerHTML = ''
+      document.getElementById('mgmtBody').innerHTML = (editingIndex < 0 ? relayAddSourceHTML(false) : '')
         + '<div class="import-section"><div class="import-toggle" onclick="this.nextElementSibling.classList.toggle(\'open\')">&#9660; 快速导入（粘贴 fetch 命令）</div>'
         + '<div class="import-body"><textarea class="form-input" id="f_fetch" placeholder="粘贴 fetch / cURL 命令，自动识别智谱 / YesCode / Sub2API / 火山 / 智云 / 千问 / MiniMax / 阶跃星辰 / ZenMux"></textarea>'
         + '<div class="import-actions"><button class="btn-primary" style="padding:5px 16px;font-size:12px" onclick="parseFetch()">解析并填充</button></div></div></div>'

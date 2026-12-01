@@ -740,74 +740,83 @@ function cardHeaderStatus(button, name, status) {
       return arr;
     }
 
-    // 按固定顺序展示用户实际拥有的站点，没添加的类型不显示
-    var PLATFORM_ORDER = ['glm', 'yescode', 'sub2api', 'huoli', 'volc', 'telecomjs', 'qwen', 'minimax', 'stepfun', 'zenmux'];
-    function renderPlatformFilters(data) {
+    // 固定顺序的常见平台 + 中转站返回的其他平台。
+    var PLATFORM_ORDER = ['glm', 'yescode', 'sub2api', 'huoli', 'volc', 'telecomjs', 'qwen', 'minimax', 'stepfun', 'zenmux', 'openai', 'anthropic', 'gemini'];
+    function renderPlatformFilters(data, relayItems) {
       var box = document.getElementById('platformFilters');
       if (!box) return;
-      var have = {};
-      (data || []).forEach(function(a) {
-        var p = (a && a.platform) || 'glm';
-        have[p] = true;
-      });
-      var html = PLATFORM_ORDER.filter(function(p) { return have[p]; })
-        .map(function(p) {
-          return '<button class="toolbar-btn" data-filter="' + p + '" title="可与其他站点同时选择" onclick="setFilter(\'' + p + '\')">' + platformLabel(p) + '</button>';
-        }).join('');
-      // 移除已不存在的站点；空集合自然回落为「全部」。
-      if (data && data.length) {
-        var availableFilters = _filterPlatforms.filter(function(p) { return have[p]; });
-        if (availableFilters.length !== _filterPlatforms.length) {
-          _filterPlatforms = availableFilters;
-          localStorage.setItem('usage_platform_filters', JSON.stringify(_filterPlatforms));
+      var have = new Set(data.map(function(a) { return a.platform || 'glm'; }).concat(relayItems.map(relayPlatform)));
+      var platformOrder = PLATFORM_ORDER.filter(function(p) { return have.has(p); });
+      var otherPlatforms = Array.from(have).filter(function(p) { return !PLATFORM_ORDER.includes(p); }).sort();
+      if (localUsageState === 'ready' && (relayUsageState === 'ready' || relayUsageState === 'disabled')) {
+        var valid = _filterPlatforms.filter(function(p) { return have.has(p); });
+        if (valid.length !== _filterPlatforms.length) {
+          _filterPlatforms = valid;
+          localStorage.setItem('usage_platform_filters', JSON.stringify(valid));
         }
       }
-      box.innerHTML = html;
+      box.innerHTML = platformOrder.concat(otherPlatforms).map(function(p) {
+        var label = relayPlatformLabel(p);
+        return '<button type="button" class="toolbar-btn" data-filter="' + esc(p) + '" title="可与其他站点同时选择">' + esc(label) + '</button>';
+      }).join('');
+      document.querySelectorAll('#platformFilters [data-filter]').forEach(function(b) {
+        b.addEventListener('click', function() { setFilter(b.dataset.filter); });
+      });
       document.querySelectorAll('#platformFilterGroup [data-filter]').forEach(function(b) {
-        var active = b.dataset.filter === 'all'
-          ? _filterPlatforms.length === 0
-          : _filterPlatforms.indexOf(b.dataset.filter) >= 0;
+        var active = b.dataset.filter === 'all' ? _filterPlatforms.length === 0 : _filterPlatforms.includes(b.dataset.filter);
         b.classList.toggle('active', active);
-        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        b.setAttribute('aria-pressed', String(active));
       });
     }
 
+    function hasDashboardAccounts() {
+      return accountsData.length || (typeof relayUsageItems !== 'undefined' && relayUsageItems.length);
+    }
+
+    function dashboardStatusHTML(hasMatches, hasItems) {
+      var busy = [localUsageState, relayUsageState].some(function(state) { return state === 'loading' || state === 'idle'; });
+      var errors = [localUsageState === 'error' ? '本地用量加载失败' : '', relayUsageState === 'error' ? '中转站用量加载失败' : ''].filter(Boolean);
+      if (errors.length) return '<div class="empty" role="status">' + errors.join(' · ') + '</div>';
+      if (hasMatches) return '';
+      if (busy) return '<div class="loading"><div class="loading-spinner"></div><p style="margin-top:12px">加载中...</p></div>';
+      if (hasItems) return '<div class="empty">当前筛选下无账号</div>';
+      return '<div class="empty">暂无账号数据<br><span style="font-size:12px;margin-top:8px;display:block">点击「管理账号」添加</span></div>';
+    }
+
     function renderCards(data) {
-      renderPlatformFilters(data);
-      // 隐私模式下额外过滤非公开账号（后端已对非管理员过滤，此处双重保障）
-      var visible = _privacyMode ? data.filter(function(a) { return a.isPublic !== false; }) : data;
+      var visible = data.filter(function(a) { return a && (!_privacyMode || a.isPublic !== false); });
+      var relayItems = relayVisibleUsage();
+      renderPlatformFilters(data.filter(Boolean), relayItems);
+      var list = applyFilterSort(visible);
+      if (typeof filterScheduleCategories === 'function') list = filterScheduleCategories(list);
+      var relayRows = relayDashboardRows(relayItems);
       var grid = document.getElementById('cardGrid');
       var countEl = document.getElementById('toolbarCount');
       var isList = _viewMode === 'list';
       grid.className = isList ? 'list-grid' : 'card-grid';
-      if (!visible || !visible.length) {
-        grid.innerHTML = '<div class="empty">暂无账号数据<br><span style="font-size:12px;margin-top:8px;display:block">点击「管理账号」添加</span></div>';
-        if (countEl) countEl.textContent = '';
-        return;
+      var count = list.length + relayRows.length;
+      var total = data.length + relayItems.length;
+      if (countEl) countEl.textContent = total ? '共 ' + count + ' / ' + total + ' 个账号' : '';
+      if (!list.length || typeof renderScheduleGroups !== 'function' || !renderScheduleGroups(grid, list, isList)) {
+        grid.innerHTML = list.map(function(x) {
+          return isList ? renderListRowHTML(x.origIdx, x.acc) : renderCardHTML(x.origIdx, x.acc);
+        }).join('');
       }
-      var list = applyFilterSort(visible);
-      if (typeof filterScheduleCategories === 'function') list = filterScheduleCategories(list);
-      if (countEl) countEl.textContent = '共 ' + list.length + ' / ' + data.length + ' 个账号';
-      if (!list.length) {
-        grid.innerHTML = '<div class="empty">当前筛选下无账号</div>';
-        return;
-      }
-      if (typeof renderScheduleGroups === 'function' && renderScheduleGroups(grid, list, isList)) return;
-      grid.innerHTML = list.map(function(x) {
-        return isList ? renderListRowHTML(x.origIdx, x.acc) : renderCardHTML(x.origIdx, x.acc);
-      }).join('');
+      var relayHTML = relayRows.map(function(row) { return renderRelayUsageRow(row, isList); }).join('');
+      var statusHTML = dashboardStatusHTML(count > 0, visible.length + relayItems.length > 0);
+      if (relayHTML || statusHTML) grid.insertAdjacentHTML('beforeend', relayHTML + statusHTML);
     }
 
     function setFilter(p) {
       if (p === 'all') {
         _filterPlatforms = [];
       } else {
-        var selectedIndex = _filterPlatforms.indexOf(p);
-        if (selectedIndex >= 0) _filterPlatforms.splice(selectedIndex, 1);
-        else _filterPlatforms.push(p);
+        _filterPlatforms = _filterPlatforms.includes(p)
+          ? _filterPlatforms.filter(function(platform) { return platform !== p; })
+          : _filterPlatforms.concat(p);
       }
       localStorage.setItem('usage_platform_filters', JSON.stringify(_filterPlatforms));
-      if (accountsData.length) renderCards(accountsData);
+      if (hasDashboardAccounts()) renderCards(accountsData);
     }
 
     function setSort(s) {
@@ -835,7 +844,7 @@ function cardHeaderStatus(button, name, status) {
       if (wArrow) wArrow.textContent = _sortMode === 'weight-asc' ? '▲' : '▼';
       var dArrow = document.getElementById('dispatchArrow');
       if (dArrow) dArrow.textContent = _sortMode === 'dispatch-asc' ? '▲' : '▼';
-      if (accountsData.length) renderCards(accountsData);
+      if (hasDashboardAccounts()) renderCards(accountsData);
     }
 
     function setViewMode(mode) {
@@ -847,7 +856,7 @@ function cardHeaderStatus(button, name, status) {
       });
       var grid = document.getElementById('cardGrid');
       if (grid) grid.className = mode === 'list' ? 'list-grid' : 'card-grid';
-      if (accountsData.length) renderCards(accountsData);
+      if (hasDashboardAccounts()) renderCards(accountsData);
     }
 
     (function() {
@@ -894,16 +903,18 @@ function cardHeaderStatus(button, name, status) {
         _pendingFillQueue.shift()();
       }
     }
-    function fillPendingCard(index, force) {
+    function fillPendingCard(index, force, session) {
       if (_pendingFills[index]) return _pendingFills[index];
       var btn = document.getElementById('refresh-' + index);
       if (btn) btn.classList.add('spinning');
       var url = API_PREFIX + '/api/usage/' + index + (force ? '?force=1' : '');
+      var current = function() { return !session || isCurrentAdminSession(session); };
       var p = new Promise(function(resolve) {
         _pendingFillQueue.push(resolve);
-      }).then(function() { return fetch(url, { headers: authHeaders() }); })
-        .then(function(r) { return r.json(); })
+      }).then(function() { return current() ? fetch(url, { headers: authHeaders() }) : null; })
+        .then(function(r) { return r && r.json(); })
         .then(function(acc) {
+          if (!acc || !current()) return;
           updateCard(index, acc);
           if (document.getElementById('lastUpdated')) {
             document.getElementById('lastUpdated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN');
@@ -914,7 +925,7 @@ function cardHeaderStatus(button, name, status) {
           if (btn) btn.classList.remove('spinning');
         })
         .finally(function() {
-          delete _pendingFills[index];
+          if (_pendingFills[index] === p) delete _pendingFills[index];
           _pendingFillActive--;
           drainPendingFills();
         });
@@ -924,8 +935,11 @@ function cardHeaderStatus(button, name, status) {
     }
 
     function refreshCard(index) {
+      var session = captureAdminSession();
       var btn = document.getElementById('refresh-' + index);
       if (btn) btn.classList.add('spinning');
       fetch(API_PREFIX + '/api/usage/' + index + '?force=1', { headers: authHeaders() })
-        .then(function(r){return r.json()}).then(function(acc){updateCard(index,acc)}).catch(function(){if(btn)btn.classList.remove('spinning')});
+        .then(function(r) { return r.json(); })
+        .then(function(acc) { if (isCurrentAdminSession(session)) updateCard(index, acc); })
+        .catch(function() { if (btn) btn.classList.remove('spinning'); });
     }

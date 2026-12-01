@@ -6,7 +6,14 @@
     // 模型色沿用 activityModelColor(名字哈希稳定分配,与调度色块/榜单一致);
     // 用户色按 user_id 哈希取同一色板(键加前缀避免与模型名撞键)。
 
-    var _relayChartState = { mode: 'model', metric: 'tokens', focusUser: null, data: null, fetchedAt: 0, loading: false, error: false, chart: null };
+    function emptyRelayChartState() {
+      return { mode: 'model', metric: 'tokens', focusUser: null, data: null, fetchedAt: 0, loading: false, error: false, chart: null };
+    }
+    var _relayChartState = emptyRelayChartState();
+
+    function resetRelayChart() {
+      _relayChartState = emptyRelayChartState();
+    }
 
     // 用户模式默认仅绘制总量前 5 名,其余点图例名加选(用户多时全画挤成一团)
     var RELAY_CHART_DEFAULT_SERIES = 5;
@@ -36,16 +43,19 @@
 
     function relayChartLoad() {
       if (!canViewRelayActivity()) return;
+      var session = captureAdminSession();
       _relayChartState.loading = true;
       _relayChartState.error = false;
       fetch(API_PREFIX + '/api/relay/usage-hourly', { headers: authHeaders(), cache: 'no-store' })
         .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
         .then(function(data) {
+          if (!isCurrentAdminSession(session)) return;
           _relayChartState.data = data;
           _relayChartState.fetchedAt = Date.now();
           relayChartRender();
         })
         .catch(function() {
+          if (!isCurrentAdminSession(session)) return;
           _relayChartState.error = true;
           var body = document.getElementById('relayChartBody');
           if (body) {
@@ -53,7 +63,7 @@
               + '<div class="rc-retry"><button class="btn-primary" onclick="relayChartRetry()">重试</button></div></div>';
           }
         })
-        .finally(function() { _relayChartState.loading = false; });
+        .finally(function() { if (isCurrentAdminSession(session)) _relayChartState.loading = false; });
     }
 
     function relayChartRetry() { relayChartSkeleton(); relayChartLoad(); }

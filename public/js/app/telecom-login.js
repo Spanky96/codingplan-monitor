@@ -39,21 +39,33 @@
       }
     }
 
+    function resetTelecomLogin() {
+      document.getElementById('telecomLoginOverlay').classList.remove('active');
+      // The stored credentials may already belong to another tab's new session.
+      stopTelecomLogin(false);
+      _telecomLoginHandled = false;
+      document.getElementById('telecomAccountPhone').value = '';
+      document.getElementById('telecomQrImage').removeAttribute('src');
+      setTelecomLoginStatus('');
+    }
+
     function updateTelecomQrImage() {
       if (!_telecomLoginSessionId || _telecomQrLoading) return;
       _telecomQrLoading = true;
       var id = _telecomLoginSessionId;
+      var generation = _telecomLoginGeneration;
+      var session = captureAdminSession();
       fetch(API_PREFIX + '/api/telecomjs/login/' + encodeURIComponent(id) + '/screenshot?t=' + Date.now(), { headers: authHeaders() })
         .then(function(r) { if (!r.ok) throw new Error('二维码加载失败'); return r.blob(); })
         .then(function(blob) {
-          if (id !== _telecomLoginSessionId) return;
+          if (id !== _telecomLoginSessionId || !isCurrentAdminSession(session)) return;
           var nextUrl = URL.createObjectURL(blob);
           document.getElementById('telecomQrImage').src = nextUrl;
           if (_telecomQrObjectUrl) URL.revokeObjectURL(_telecomQrObjectUrl);
           _telecomQrObjectUrl = nextUrl;
         })
         .catch(function(){})
-        .finally(function(){ _telecomQrLoading = false; });
+        .finally(function(){ if (generation === _telecomLoginGeneration) _telecomQrLoading = false; });
     }
 
     function handleTelecomLoginSuccess() {
@@ -62,15 +74,19 @@
       clearTelecomLoginTimers();
       setTelecomLoginStatus('登录成功，Satoken 已自动更新', 'success');
       loadData(true);
-      setTimeout(function() { closeModal('telecomLoginOverlay'); }, 1200);
+      var generation = _telecomLoginGeneration;
+      setTimeout(function() {
+        if (generation === _telecomLoginGeneration) closeModal('telecomLoginOverlay');
+      }, 1200);
     }
 
     function pollTelecomLogin() {
       if (!_telecomLoginSessionId) return;
       var id = _telecomLoginSessionId;
+      var session = captureAdminSession();
       telecomJsonFetch(API_PREFIX + '/api/telecomjs/login/' + encodeURIComponent(id))
         .then(function(d) {
-          if (id !== _telecomLoginSessionId) return;
+          if (id !== _telecomLoginSessionId || !isCurrentAdminSession(session)) return;
           if (d.status === 'success') { handleTelecomLoginSuccess(); return; }
           if (d.status === 'error' || d.status === 'expired' || d.status === 'cancelled') {
             clearTelecomLoginTimers();
@@ -105,10 +121,12 @@
       btn.disabled = true;
       setTelecomLoginStatus('正在核对手机号...');
       var generation = _telecomLoginGeneration;
+      var session = captureAdminSession();
       telecomJsonFetch(API_PREFIX + '/api/telecomjs/login/' + _telecomLoginIndex, {
         method: 'POST', body: JSON.stringify({ telephone: telephone })
       })
         .then(function(d) {
+          if (!isCurrentAdminSession(session)) return;
           if (generation !== _telecomLoginGeneration) {
             fetch(API_PREFIX + '/api/telecomjs/login/' + encodeURIComponent(d.id), { method: 'DELETE', headers: authHeaders() }).catch(function(){});
             return;
@@ -122,7 +140,7 @@
           _telecomLoginPollTimer = setInterval(pollTelecomLogin, 1200);
         })
         .catch(function(err) {
-          if (generation === _telecomLoginGeneration) {
+          if (generation === _telecomLoginGeneration && isCurrentAdminSession(session)) {
             btn.disabled = false;
             setTelecomLoginStatus(err.message, 'error');
           }

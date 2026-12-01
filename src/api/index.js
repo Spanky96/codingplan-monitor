@@ -28,6 +28,7 @@ module.exports = function(app) {
     registerWeights(app);
     require('./routes/scheduler')(app);
     registerRelay(app);
+    require('./routes/relay-subscriptions')(app);
     registerKeys(app);
     registerIpWhitelistBatch(app);
     registerTelecomLogin(app);

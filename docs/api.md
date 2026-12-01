@@ -7,7 +7,7 @@
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
 | POST | `/api/auth` | - | 校验管理密码 |
-| GET  | `/api/features` | - | 功能开关上报(`relayEnabled` / `modelsGatewayUrl` / `privacyForced`),前端据此决定可选集成功能是否渲染与隐私强制态;响应随请求方(内外网/是否管理员)变化,已禁缓存 |
+| GET  | `/api/features` | - | 功能开关上报（含 `relayEnabled`、`relaySubscriptionUsageEnabled`、`modelsGatewayUrl`、`privacyForced`），不返回密钥；响应禁缓存 |
 | GET  | `/api/usage` | - | 全部账号用量(秒回:新鲜缓存直接返回,缺失/强刷时先返回旧数据或 loading 骨架并后台抓取;前端再按卡补齐);隐私强制态下账号名为别名,不含负责人/电话/备注与平台身份字段 |
 | GET  | `/api/usage/:index` | - | 单账号用量(可 join 列表触发的进行中抓取);隐私强制态同上脱敏 |
 | GET  | `/api/keys/:index` | ✅ | 智谱账号 API Key 列表 |
@@ -29,6 +29,10 @@
 | GET  | `/api/console-url/:index` | ✅ | 控制台免登录直达地址(智谱/MiniMax,配合油猴脚本) |
 | GET  | `/api/relay/activity` | ✅ | 中转站实时调度快照(占用/排队 + 近跑模型,代理中转站 `/api/user-activity-snapshot`,10s 缓存);`SUB2API_BASE_URL` 未配置时返回 404 |
 | GET  | `/api/relay/usage` | ✅ | 中转站今日用量榜单(站内 + 外部资源合并、按模型明细,代理 `/api/user-usage-snapshot`,4 分钟缓存,`force=1` 旁路);`SUB2API_BASE_URL` 未配置时返回 404 |
+| GET | `/api/relay/accounts?page=1&search=…` | ✅ | 分页列出可导入的中转站账号，仅返回展示字段与导入状态 |
+| GET / POST | `/api/relay/subscriptions` | ✅ | 列出本地监控关联 / 添加 `{id,isPublic?}`（默认私有，重复添加不改变可见性） |
+| DELETE | `/api/relay/subscriptions/:id` | ✅ | 解除监控关联，不删除中转站账号 |
+| GET | `/api/relay/subscriptions/usage` | 可选密码 | 已导入订阅的窗口用量，游客只能读取公开项；`force=1` 仅管理员可旁路监控服务缓存 |
 | GET  | `/api/credentials` | ✅ | 凭证导出(按平台返回 `{账号名: 凭证}`,供中转站外部渠道同步登录态);**默认关闭**,`.env` 配置 `CREDENTIALS_EXPORT=1` 后才注册 |
 
 ## 权重接口(`/api/weights`)

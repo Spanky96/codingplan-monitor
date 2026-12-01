@@ -6,6 +6,15 @@ var schedulerBusy = false;
 var glmPolicyDraft = null;
 var scheduleGroupedView = localStorage.getItem('usage_schedule_grouped') === 'true';
 var SCHEDULE_MODES = { auto: '自动均衡', slow: '低速保护', burst: '高速消耗' };
+function resetSchedulerView() {
+  schedulerState = null;
+  schedulerDraft = null;
+  schedulerCandidates = [];
+  schedulerBusy = false;
+  glmPolicyDraft = null;
+  scheduleCategoryFilter = 'all';
+  renderSchedulerSummary();
+}
 function schedulerModeLabel(policy, row) {
   if (policy.role !== 'primary') return SCHEDULE_ROLES[policy.role] || '其他模型';
   if (row && row.effectiveMode === 'burst' && row.modeSource === 'automatic') return '自动高速';
@@ -124,8 +133,11 @@ function renderSchedulerSummary() {
 async function loadScheduler() {
   renderSchedulerSummary();
   if (!isAdmin() || !FEATURES.relayEnabled) return;
+  var session = captureAdminSession();
   try {
-    schedulerState = await schedulerRequest();
+    var data = await schedulerRequest();
+    if (!isCurrentAdminSession(session)) return;
+    schedulerState = data;
     capacityFromScheduler(schedulerState);
     renderSchedulerSummary();
     if (accountsData.length) renderCards(accountsData);
@@ -134,11 +146,14 @@ async function loadScheduler() {
 }
 async function openScheduler(focusName) {
   if (!isAdmin()) { requireAuth(function() { openScheduler(focusName); }); return; }
+  var session = captureAdminSession();
   var overlay = document.getElementById('schedulerOverlay');
   overlay.classList.add('active');
   document.getElementById('schedulerBody').innerHTML = '<div class="schedule-empty">正在读取调度配置…</div>';
   try {
-    schedulerState = await schedulerRequest();
+    var data = await schedulerRequest();
+    if (!isCurrentAdminSession(session)) return;
+    schedulerState = data;
     schedulerDraft = JSON.parse(JSON.stringify(schedulerState.config));
     schedulerCandidates = schedulerState.candidates;
     glmPolicyDraft = JSON.parse(JSON.stringify(schedulerState.glmModelPolicy));
@@ -151,9 +166,12 @@ async function openScheduler(focusName) {
     }
     // Read-only connection check; never applies settings or spends a card.
     schedulerRequest('/preview', 'POST').then(function(data) {
+      if (!isCurrentAdminSession(session)) return;
       schedulerState = data; renderSchedulerSummary(); renderSchedulerDecisions();
-    }).catch(function(e) { schedulerFeedback(e.message); });
-  } catch (e) { document.getElementById('schedulerBody').innerHTML = '<div class="schedule-empty">' + esc(e.message) + '</div>'; }
+    }).catch(function(e) { if (isCurrentAdminSession(session)) schedulerFeedback(e.message); });
+  } catch (e) {
+    if (isCurrentAdminSession(session)) document.getElementById('schedulerBody').innerHTML = '<div class="schedule-empty">' + esc(e.message) + '</div>';
+  }
 }
 function schedulerRole(a, type) {
   if (type === 'paid' || type === 'dilution') return type;
@@ -227,6 +245,7 @@ function setGLMLead(value) {
 }
 async function saveGLMPolicy() {
   if (schedulerBusy) return;
+  var session = captureAdminSession();
   schedulerBusy = true;
   try {
     var names = {};
@@ -235,12 +254,14 @@ async function saveGLMPolicy() {
     Object.keys(glmPolicyDraft.accounts || {}).forEach(function(name) {
       if (names[name]) accounts[name] = glmPolicyDraft.accounts[name];
     });
-    schedulerState = await schedulerRequest('/glm-models', 'PUT', { accounts: accounts, flashLead: glmPolicyDraft.flashLead });
+    var data = await schedulerRequest('/glm-models', 'PUT', { accounts: accounts, flashLead: glmPolicyDraft.flashLead });
+    if (!isCurrentAdminSession(session)) return;
+    schedulerState = data;
     renderSchedulerDecisions(); renderSchedulerSummary();
     var push = schedulerState.lastPush || {};
     schedulerFeedback(push.synced ? '模型策略已同步，中转站执行 Flash 的渠道数为 ' + push.glm_flash_channels + '。' : '模型策略已保存，' + (push.message || '等待中转站同步。'), push.synced);
-  } catch (e) { schedulerFeedback(e.message); }
-  finally { schedulerBusy = false; }
+  } catch (e) { if (isCurrentAdminSession(session)) schedulerFeedback(e.message); }
+  finally { if (isCurrentAdminSession(session)) schedulerBusy = false; }
 }
 function renderSchedulerForm() {
   var c = schedulerDraft;
@@ -334,12 +355,14 @@ function schedulerFeedback(text, ok) {
 }
 async function saveScheduler(enabled) {
   if (schedulerBusy) return;
+  var session = captureAdminSession();
   schedulerBusy = true;
   document.querySelectorAll('#schedulerBody button').forEach(function(b) { b.disabled = true; });
   schedulerFeedback('正在保存并同步到中转站…', true);
   try {
-    schedulerDraft.enabled = enabled;
-    schedulerState = await schedulerRequest('', 'PUT', schedulerDraft);
+    var data = await schedulerRequest('', 'PUT', { ...schedulerDraft, enabled: enabled });
+    if (!isCurrentAdminSession(session)) return;
+    schedulerState = data;
     schedulerDraft = JSON.parse(JSON.stringify(schedulerState.config));
     schedulerCandidates = schedulerState.candidates;
     renderSchedulerForm(); renderSchedulerSummary(); loadWeights(); loadCapacity();
@@ -347,8 +370,13 @@ async function saveScheduler(enabled) {
     if (schedulerState.removedAccountCount) feedback += '已跳过 ' + schedulerState.removedAccountCount + ' 个已移除账号。';
     if (enabled && !schedulerDraft.enabled) feedback += '当前没有参与账号，托管已停止。';
     schedulerFeedback(feedback, true);
-  } catch (e) { schedulerFeedback(e.message); }
-  finally { schedulerBusy = false; document.querySelectorAll('#schedulerBody button').forEach(function(b) { b.disabled = false; }); }
+  } catch (e) { if (isCurrentAdminSession(session)) schedulerFeedback(e.message); }
+  finally {
+    if (isCurrentAdminSession(session)) {
+      schedulerBusy = false;
+      document.querySelectorAll('#schedulerBody button').forEach(function(b) { b.disabled = false; });
+    }
+  }
 }
 function renderSchedulerDecisions() {
   var box = document.getElementById('scheduleDecisionRows');

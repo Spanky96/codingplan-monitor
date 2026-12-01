@@ -3,6 +3,13 @@
 require('dotenv').config();
 
 const path = require('path');
+const { relayAccountBaseUrl } = require('./lib/relay-account-url');
+
+const sub2apiBaseUrl = (process.env.SUB2API_BASE_URL || '').trim().replace(/\/+$/, '');
+const sub2apiAdminApiKey = (process.env.SUB2API_ADMIN_API_KEY || '').trim();
+const allowRelayLoopback = process.env.NODE_ENV === 'test';
+const sub2apiAccountsUrl = relayAccountBaseUrl((process.env.SUB2API_ACCOUNTS_BASE_URL || '').trim() || sub2apiBaseUrl,
+  { allowLoopback: allowRelayLoopback });
 
 const config = {
   // 服务监听端口
@@ -26,7 +33,10 @@ const config = {
   // 留空(默认)= 中转站集成整体关闭:容量胶囊、实时调度/今日Token 面板自动隐藏,
   // 对应代理路由返回 404。需中转站具备 weight-snapshot / user-activity-snapshot /
   // user-usage-snapshot 快照端点(sub2api 的 lwsub2api 分支提供)。
-  sub2apiBaseUrl: (process.env.SUB2API_BASE_URL || '').trim().replace(/\/+$/, ''),
+  sub2apiBaseUrl,
+  sub2apiAccountsUrl,
+  sub2apiAdminApiKey,
+  relaySubscriptionUsageEnabled: !!sub2apiAccountsUrl && /^adm_sc_[A-Za-z0-9_-]+$/.test(sub2apiAdminApiKey),
   // 上面地址是否已配置(派生只读标记,供路由 gating 与 /api/features 使用)
   relayEnabled: !!(process.env.SUB2API_BASE_URL || '').trim(),
   // 中转站用户活动快照的 token 门禁（对应中转站 ACTIVITY_SNAPSHOT_TOKEN，未配置则不带）

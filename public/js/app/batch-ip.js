@@ -26,13 +26,16 @@
     }
 
     function resumeBatchIpView(pendingIndexes) {
+      var session = captureAdminSession();
       fetch(API_PREFIX + '/api/ip-whitelist-batch/' + _batchIpTaskId, { headers: authHeaders() })
         .then(function(r) {
+          if (!isCurrentAdminSession(session)) return null;
           if (r.status === 404) { _batchIpTaskId = null; return null; }
-          if (r.status === 401) { localStorage.removeItem('glm_pwd'); requireAuth(function() { openBatchIpInner(pendingIndexes); }); return null; }
+          if (r.status === 401) { logoutAdmin(); requireAuth(function() { openBatchIpInner(pendingIndexes); }); return null; }
           return r.json();
         })
         .then(function(view) {
+          if (!isCurrentAdminSession(session)) return;
           if (!view) { openBatchIpFormWith(pendingIndexes); return; }
           document.getElementById('batchIpOverlay').classList.add('active');
           if (view.status !== 'running') _batchIpTaskId = null;   // 已结束:本次展示结果,再次重开回到表单
@@ -40,7 +43,7 @@
           if (view.status === 'running') startBatchIpPoll();
         })
         .catch(function() {
-          openBatchIpFormWith(pendingIndexes);
+          if (isCurrentAdminSession(session)) openBatchIpFormWith(pendingIndexes);
         });
     }
 
@@ -118,16 +121,22 @@
       var btn = document.getElementById('batchIpSubmitBtn');
       btn.disabled = true;
       btn.textContent = '提交中...';
+      var session = captureAdminSession();
       fetch(API_PREFIX + '/api/ip-whitelist-batch', {
         method: 'POST', headers: authHeaders(),
         body: JSON.stringify({ indexes: indexes, ips: ips, mode: mode })
       })
         .then(function(r) {
-          if (r.status === 401) { localStorage.removeItem('glm_pwd'); resetBatchIpSubmitBtn(); requireAuth(function() { submitBatchIp(); }); return null; }
+          if (!isCurrentAdminSession(session)) return null;
+          if (r.status === 401) {
+            logoutAdmin();
+            requireAuth(function() { openBatchIpInner(indexes); });
+            return null;
+          }
           return r.json().then(function(d) { return { status: r.status, data: d }; });
         })
         .then(function(res) {
-          if (!res) return;
+          if (!res || !isCurrentAdminSession(session)) return;
           if (res.status !== 200 || !res.data || res.data.error) {
             alert('发起失败: ' + ((res.data && res.data.error) || ('HTTP ' + res.status)));
             resetBatchIpSubmitBtn();
@@ -136,7 +145,11 @@
           _batchIpTaskId = res.data.taskId;
           startBatchIpPoll(true);
         })
-        .catch(function(err) { alert('请求失败: ' + err.message); resetBatchIpSubmitBtn(); });
+        .catch(function(err) {
+          if (!isCurrentAdminSession(session)) return;
+          alert('请求失败: ' + err.message);
+          resetBatchIpSubmitBtn();
+        });
     }
 
     function resetBatchIpSubmitBtn() {
@@ -146,16 +159,18 @@
 
     function startBatchIpPoll(immediate) {
       stopBatchIpPoll();
+      var session = captureAdminSession();
       var tick = function() {
-        if (!_batchIpTaskId) return;
+        if (!_batchIpTaskId || !isCurrentAdminSession(session)) return;
         fetch(API_PREFIX + '/api/ip-whitelist-batch/' + _batchIpTaskId, { headers: authHeaders() })
           .then(function(r) {
+            if (!isCurrentAdminSession(session)) return null;
             if (r.status === 404) { _batchIpTaskId = null; return { lost: true }; }
-            if (r.status === 401) { localStorage.removeItem('glm_pwd'); stopBatchIpPoll(); requireAuth(function() { startBatchIpPoll(true); }); return null; }
+            if (r.status === 401) { logoutAdmin(); return null; }
             return r.json();
           })
           .then(function(view) {
-            if (!view) return;
+            if (!view || !isCurrentAdminSession(session)) return;
             if (!document.getElementById('batchIpOverlay').classList.contains('active')) return;   // 弹层已关:停止轮询(任务后台继续)
             if (view.lost) {
               renderBatchIpLost();
@@ -167,7 +182,7 @@
           })
           .catch(function() {
             // 网络抖动退避重试;弹层已关则不复活定时器(stopBatchIpPoll 已清过)
-            if (!document.getElementById('batchIpOverlay').classList.contains('active')) return;
+            if (!isCurrentAdminSession(session) || !document.getElementById('batchIpOverlay').classList.contains('active')) return;
             _batchIpTimer = setTimeout(tick, 2500);
           });
       };

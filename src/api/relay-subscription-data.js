@@ -1,0 +1,52 @@
+'use strict';
+
+const WINDOW_KEYS = Object.freeze([
+    'five_hour', 'seven_day', 'seven_day_sonnet', 'seven_day_fable', 'thirty_day',
+    'gemini_shared_daily', 'gemini_pro_daily', 'gemini_flash_daily',
+    'gemini_shared_minute', 'gemini_pro_minute', 'gemini_flash_minute'
+]);
+const MAX_NAME_LENGTH = 256;
+const SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const RELAY_KEY = /^relay-[0-9a-f-]{36}$/;
+
+function isId(value) {
+    return Number.isSafeInteger(value) && value > 0;
+}
+
+function accountMetadata(row) {
+    if (!row || !isId(row.id) || typeof row.name !== 'string' || !row.name.trim()
+        || typeof row.platform !== 'string' || !SLUG.test(row.platform)
+        || typeof row.type !== 'string' || !SLUG.test(row.type)) return null;
+    return {
+        id: row.id,
+        name: row.name.trim().slice(0, MAX_NAME_LENGTH),
+        platform: row.platform,
+        type: row.type,
+        status: typeof row.status === 'string' && SLUG.test(row.status) ? row.status : 'unknown'
+    };
+}
+
+function importRecord(row) {
+    const metadata = accountMetadata(row);
+    if (!metadata || typeof row.isPublic !== 'boolean' || typeof row.key !== 'string' || !RELAY_KEY.test(row.key)
+        || typeof row.relay !== 'string' || !/^[a-f0-9]{64}$/.test(row.relay)) return null;
+    return { ...metadata, key: row.key, relay: row.relay, isPublic: row.isPublic };
+}
+
+function quotaWindow(key, window, platform) {
+    if (!window || !Number.isFinite(window.utilization) || window.utilization < 0) return null;
+    const reset = typeof window.resets_at === 'string' ? Date.parse(window.resets_at) : NaN;
+    // OpenAI can emit a 0% stats-only placeholder even when no quota was observed.
+    if (platform === 'openai' && !Number.isFinite(reset) && window.utilization === 0) return null;
+    return {
+        key, usedPercent: window.utilization, resetsAt: Number.isFinite(reset) ? new Date(reset).toISOString() : null,
+        ...(Number.isSafeInteger(window.used_requests) && window.used_requests >= 0 ? { usedRequests: window.used_requests } : {}),
+        ...(isId(window.limit_requests) ? { limitRequests: window.limit_requests } : {})
+    };
+}
+
+function quotaWindows(usage, platform) {
+    return WINDOW_KEYS.map(key => quotaWindow(key, usage[key], platform)).filter(Boolean);
+}
+
+module.exports = { isId, accountMetadata, importRecord, quotaWindows };

@@ -11,13 +11,14 @@
 
     function loadWeights() {
       // 权重对所有用户可见:游客拿到公开账号权重(后端按 isPublic 过滤),管理员拿全量 + detail
-      var p = localStorage.getItem('glm_pwd') || '';
+      var session = captureAdminSession();
+      var p = session.password || '';
       var url = API_PREFIX + '/api/weights?detail=1';
       if (p) url += '&password=' + encodeURIComponent(p);
       fetch(url)
         .then(function(r){return r.json()})
         .then(function(d){
-          if (!d) return;
+          if (!d || !isCurrentAdminSession(session)) return;
           // 管理员:{weights, detail};游客:纯 {name:weight};出错置空
           weightsMap = d.weights ? d.weights : (d.error ? {} : d);
           weightsDetail = {};
@@ -104,12 +105,14 @@
         strategy: document.getElementById('w_strategy').value,
         value: isFinite(value) ? value : 1
       };
+      var session = captureAdminSession();
       fetch(API_PREFIX + '/api/weights/config/' + i, { method: 'PUT', headers: authHeaders(), body: JSON.stringify(body) })
         .then(function(r){return r.json()})
         .then(function(d){
+          if (!isCurrentAdminSession(session)) return;
           if (d.error) { alert('保存失败: ' + d.error); return; }
           closeModal('weightOverlay');
           loadWeights();   // 刷新徽标
-        }).catch(function(e){ alert('请求失败: ' + e.message); });
+        }).catch(function(e){ if (isCurrentAdminSession(session)) alert('请求失败: ' + e.message); });
     }
 

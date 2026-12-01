@@ -58,7 +58,7 @@
       document.getElementById('privacyToggle').style.display = forced ? 'none' : '';
       _privacyMode = forced ? true : (localStorage.getItem('usage_privacy') === 'true');
       syncPrivacyIcon();
-      if (accountsData.length) renderCards(accountsData);
+      if (hasDashboardAccounts()) renderCards(accountsData);
     }
     (function() {
       syncPrivacyIcon();
@@ -67,7 +67,7 @@
         _privacyMode = !_privacyMode;
         localStorage.setItem('usage_privacy', _privacyMode);
         syncPrivacyIcon();
-        if (accountsData.length) renderCards(accountsData);
+        if (hasDashboardAccounts()) renderCards(accountsData);
         if (_detailIndex >= 0 && document.getElementById('modalOverlay').classList.contains('active')) {
           var acc = accAt(_detailIndex);
           if (acc) document.getElementById('modalTitle').textContent = displayName(acc, _detailIndex);
@@ -249,10 +249,50 @@
     function isAdmin() { return !!localStorage.getItem('glm_pwd'); }
     function authHeaders() { var h = {'Content-Type':'application/json'}; var p = localStorage.getItem('glm_pwd'); if (p) h['X-Auth-Password'] = p; return h; }
 
+    var adminSessionGeneration = 0;
+    function captureAdminSession() {
+      return { generation: adminSessionGeneration, password: localStorage.getItem('glm_pwd') };
+    }
+    function isCurrentAdminSession(session) {
+      return session.generation === adminSessionGeneration && session.password === localStorage.getItem('glm_pwd');
+    }
+    var previousAdmin = isAdmin();
+    function syncAdminControls() {
+      previousAdmin = isAdmin();
+      document.getElementById('logoutBtn').hidden = !previousAdmin;
+    }
+    function resetAdminView() {
+      adminSessionGeneration++;
+      resetSessionModals();
+      resetRelayUsage();
+      resetDashboardData();
+      syncAdminControls();
+    }
+    function clearSessionViews() {
+      _pendingAuth = null;
+      document.getElementById('pwdInput').value = '';
+      closeModal('pwdOverlay');
+      resetAdminView();
+      activityApplyVisibility();
+      reloadDashboardSession();
+    }
+    function logoutAdmin() {
+      localStorage.removeItem('glm_pwd');
+      clearSessionViews();
+    }
+    syncAdminControls();
+    window.addEventListener('storage', function(event) {
+      if (event.key !== 'glm_pwd' && event.key !== null) return;
+      if (!isAdmin()) { logoutAdmin(); return; }
+      clearSessionViews();
+    });
+
     // ============ 通用：需要管理员权限 ============
 
     function requireAuth(callback) {
       if (isAdmin()) { callback(); return; }
+      // 旧的账号详情操作收到 401 后会先删密码，再要求重新登录。
+      if (previousAdmin) clearSessionViews();
       _pendingAuth = callback;
       document.getElementById('pwdError').textContent = '';
       document.getElementById('pwdInput').value = '';

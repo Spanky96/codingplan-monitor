@@ -2,13 +2,16 @@
 
     function loadActivityDispatch() {
       if (!canViewRelayActivity()) { activityDispatchData = null; return; }
+      var session = captureAdminSession();
       fetch(API_PREFIX + '/api/relay/activity', { headers: authHeaders(), cache: 'no-store' })
         .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
         .then(function(data) {
+          if (!isCurrentAdminSession(session)) return;
           activityDispatchData = data; _activityDispatchError = false;
           renderActivityDispatch();
         })
         .catch(function() {
+          if (!isCurrentAdminSession(session)) return;
           _activityDispatchError = true;
           renderActivityDispatch();   // 保留旧数据 + 标红时间戳
         });
@@ -16,15 +19,18 @@
 
     function loadActivityUsage(manual) {
       if (!canViewRelayActivity()) { activityUsageData = null; return; }
+      var session = captureAdminSession();
       var btn = document.getElementById('activityUsageRefreshBtn');
       if (manual && btn) btn.classList.add('spinning');
       fetch(API_PREFIX + '/api/relay/usage' + (manual ? '?force=1' : ''), { headers: authHeaders(), cache: 'no-store' })
         .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
         .then(function(data) {
+          if (!isCurrentAdminSession(session)) return;
           activityUsageData = data; _activityUsageError = false;
           renderActivityUsage();
         })
         .catch(function() {
+          if (!isCurrentAdminSession(session)) return;
           _activityUsageError = true;
           renderActivityUsage();
         })
@@ -195,73 +201,117 @@
     // ============ 数据加载 ============
 
     function loadExpire(force) {
+      var session = captureAdminSession();
       var url = force ? API_PREFIX + '/api/expire?force=1' : API_PREFIX + '/api/expire';
       fetch(url, { headers: authHeaders() })
-        .then(function(r){return r.json()}).then(function(data){
-        expireData = data;
-        if (accountsData.length) renderCards(accountsData);
-      });
+        .then(function(r) { return r.ok ? r.json() : null; }).then(function(data) {
+          if (!Array.isArray(data) || !isCurrentAdminSession(session)) return;
+          expireData = data;
+          if (accountsData.length) renderCards(accountsData);
+        }).catch(function() { /* 过期信息暂不可用，保留当前卡片。 */ });
     }
 
     function refreshExpire(index) {
+      var session = captureAdminSession();
       fetch(API_PREFIX + '/api/expire/' + index + '?force=1', { headers: authHeaders() })
-        .then(function(r){return r.json()}).then(function(data){
-        expireData[index] = data;
-        updateCard(index, accAt(index));
-      });
+        .then(function(r) { return r.ok ? r.json() : null; }).then(function(data) {
+          if (!data || !isCurrentAdminSession(session)) return;
+          expireData[index] = data;
+          updateCard(index, accAt(index));
+        }).catch(function() { /* 保留上次的过期信息。 */ });
+    }
+
+    var localUsageState = 'idle';
+    var localUsageRequest = 0;
+
+    function resetDashboardData() {
+      localUsageRequest++;
+      localUsageState = 'idle';
+      accountsData = [];
+      expireData = [];
+      _pendingFills = {};
+      activityDispatchData = null;
+      activityUsageData = null;
+      _activityDispatchError = false;
+      _activityUsageError = false;
+      FEATURES = { ...FEATURES, relayViewerAllowed: false };
+      ['activityDispatchList', 'activityRankList', 'activityLegend', 'activityTime',
+        'activityDispatchSummary', 'activityTokenSummary'].forEach(function(id) { document.getElementById(id).innerHTML = ''; });
+      document.getElementById('lastUpdated').textContent = '';
+      renderCards(accountsData);
     }
 
     function loadData(force) {
-      var grid = document.getElementById('cardGrid');
-      var url = force ? API_PREFIX + '/api/usage?force=1' : API_PREFIX + '/api/usage';
-      if (!accountsData.length) grid.innerHTML = '<div class="loading"><div class="loading-spinner"></div><p style="margin-top:12px">加载中...</p></div>';
-      // Dispatch metadata is independent of slow provider usage. Request it first
-      // so it can be present when the initial account list is painted.
+      localUsageState = 'loading';
+      var relay = loadRelayUsage(force);
+      // Request dispatch metadata before the slower local provider usage.
       loadCapacity();
       loadWeights();
       if (typeof loadScheduler === 'function') loadScheduler();
       loadAccountTokens(force);
-      fetch(url, { headers: authHeaders() })
-        .then(function(r){return r.json()}).then(function(data){
+      return Promise.all([loadLocalUsage(force), relay]);
+    }
+
+    async function loadLocalUsage(force) {
+      var request = ++localUsageRequest;
+      var session = captureAdminSession();
+      var url = API_PREFIX + '/api/usage' + (force ? '?force=1' : '');
+      try {
+        var response = await fetch(url, { headers: authHeaders() });
+        if (!response.ok) throw new Error('Local usage unavailable');
+        var data = await response.json();
+        if (!Array.isArray(data)) throw new Error('Invalid local usage response');
+        if (request !== localUsageRequest || !isCurrentAdminSession(session)) return;
+        localUsageState = 'ready';
         accountsData = data;
         rebuildAccountTokens();
         if (_capacitySnapshot) applyCapacitySnapshot(_capacitySnapshot, _capacityUpdatedAt);
-        renderCards(data);
         document.getElementById('lastUpdated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN');
-        // 慢账号(智云等)后台补齐:列表接口已触发抓取,这里 force=false 会优先 join inflight
-        (data || []).forEach(function(acc, i) {
-          if (!acc) return;
-          var idx = acc.index != null ? acc.index : i;
-          if (acc.loading || acc.pending) fillPendingCard(idx, false);
+        // 慢账号后台补齐时 force=false，优先复用进行中的请求。
+        data.forEach(function(acc, i) {
+          if (acc && (acc.loading || acc.pending)) fillPendingCard(acc.index != null ? acc.index : i, false, session);
         });
-      }).catch(function(err){ if(!accountsData.length) grid.innerHTML='<div class="empty">加载失败: '+err.message+'</div>'; });
+      } catch (error) {
+        if (request !== localUsageRequest || !isCurrentAdminSession(session)) return;
+        localUsageState = 'error';
+      }
+      renderCards(accountsData);
     }
 
     document.getElementById('refreshBtn').addEventListener('click', function(){ loadData(true); loadExpire(true); });
     // 隐私状态(带当前登录态询问服务端是否强制):外网访客/全隐私时 applyPrivacyForced
     // 隐藏切换按钮并锁定;登录/登出后也要重取(管理员任何入口不强制)
     function refreshPrivacyState() {
-      // 4s 超时兜底:features 挂起时不能阻塞主数据加载(finally 里的 loadData 照常执行)
+      var session = captureAdminSession();
+      // 4s 超时兜底:features 挂起时不能阻塞主数据加载。
       var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
       var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 4000) : null;
       return fetch(API_PREFIX + '/api/features', { headers: authHeaders(), cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
         .then(function(r) { return r.ok ? r.json() : null; })
         .then(function(f) {
-          if (f && typeof f.relayEnabled === 'boolean') FEATURES.relayEnabled = f.relayEnabled;
-          FEATURES.relayViewerAllowed = !!(f && f.relayViewerAllowed);
+          if (!f || !isCurrentAdminSession(session)) return;
+          FEATURES = { ...FEATURES, relayEnabled: f.relayEnabled === true,
+            relaySubscriptionUsageEnabled: f.relaySubscriptionUsageEnabled === true, relayViewerAllowed: f.relayViewerAllowed === true };
           activityApplyVisibility();
-          if (f && typeof f.privacyForced === 'boolean') applyPrivacyForced(f.privacyForced);
+          if (typeof f.privacyForced === 'boolean') applyPrivacyForced(f.privacyForced);
         })
-        .catch(function() { /* 拉取失败按未启用/不强制处理(安全默认;脱敏在后端兜底) */ })
+        .catch(function() { /* 首次失败保持未启用；脱敏在后端兜底。 */ })
         .finally(function() { if (timer) clearTimeout(timer); });
     }
-    // 先拉功能开关+隐私标记再加载主数据:避免隐私按钮先显示后消失的闪烁
-    refreshPrivacyState().finally(function() {
-      loadData();
-      loadExpire();
-      activityApplyVisibility();
-      if (canViewRelayActivity()) { loadActivityDispatch(); loadActivityUsage(); }
-    });
+
+    function reloadDashboardSession(ready) {
+      var session = captureAdminSession();
+      return refreshPrivacyState().then(function() {
+        if (!isCurrentAdminSession(session)) return;
+        loadData();
+        loadExpire();
+        activityApplyVisibility();
+        if (canViewRelayActivity()) { loadActivityDispatch(); loadActivityUsage(); }
+        if (ready) ready();
+      });
+    }
+    // 先拉功能开关+隐私标记再加载主数据。
+    reloadDashboardSession();
     setInterval(function(){ loadData(); }, 5 * 60 * 1000);
     setInterval(function(){ if (isAdmin() && FEATURES.relayEnabled && !document.hidden) loadAccountTokens(); }, 60000);
     // 容量快照轻量（后端 5s 缓存）：管理员打开页面时 30s 刷新一次胶囊

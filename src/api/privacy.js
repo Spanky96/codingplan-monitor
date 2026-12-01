@@ -98,7 +98,7 @@ function forcedPrivacy(req) {
 // ============ 账号别名与脱敏 ============
 
 // 站点中文标签:必须与 public/js/app/core.js 的 platformLabel 逐字保持一致(两侧注释互指,改则同改)
-function platformLabel(platform) {
+function platformLabel(platform, fallback = '智谱') {
     if (platform === 'yescode') return 'YesCode';
     if (platform === 'sub2api') return 'Sub2API';
     if (platform === 'huoli') return '火狸';
@@ -108,7 +108,13 @@ function platformLabel(platform) {
     if (platform === 'minimax') return 'MiniMax';
     if (platform === 'stepfun') return '阶跃星辰';
     if (platform === 'zenmux') return 'ZenMux';
-    return '智谱';
+    if (platform === 'openai') return 'OpenAI';
+    if (platform === 'anthropic') return 'Anthropic';
+    if (platform === 'gemini') return 'Gemini';
+    if (platform === 'antigravity') return 'Antigravity';
+    if (platform === 'grok') return 'Grok';
+    if (platform === 'zhipu' || platform === 'glm') return '智谱';
+    return fallback;
 }
 
 // 账号文件序 → 别名(跳过游客不可见的 isPublic===false 账号;平台内 1 起计数)。

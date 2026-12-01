@@ -9,7 +9,27 @@
       }
       if (id === 'relayChartOverlay') relayChartOnClose();
       if (id === 'batchIpOverlay') stopBatchIpPoll();
-      if (id === 'mgmtOverlay') exitMgmtIpSelect(false);   // 复位批量 IP 勾选模式标志(弹层已关,无需重渲染)
+      if (id === 'mgmtOverlay') {
+        invalidateRelayMgmt();
+        exitMgmtIpSelect(false);
+      }
+    }
+    function resetSessionModals() {
+      ['modal', 'mgmt', 'scheduler', 'batchIp', 'weight', 'relayChart'].forEach(function(name) {
+        closeModal(name + 'Overlay');
+        document.getElementById(name + 'Body').innerHTML = '';
+      });
+      _detailIndex = -1;
+      document.getElementById('modalTitle').textContent = '账号详情';
+      _batchIpTaskId = null;
+      _batchIpSelectedIndexes = [];
+      _weightEditIndex = -1;
+      _weightEditName = null;
+      weightsMap = {};
+      weightsDetail = {};
+      resetSchedulerView();
+      resetRelayChart();
+      resetTelecomLogin();
     }
     // 点击遮罩关闭:仅卡片详情(modalOverlay,纯浏览随时可关)保留;
     // 其余弹层含表单/登录态,误触遮罩关闭易丢输入,只能 × 或 Esc 关闭

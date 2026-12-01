@@ -1,5 +1,7 @@
 node_modules/
 accounts.json
+*.relay-subscriptions.json
+*.relay-subscriptions.json.*.tmp
 .DS_Store
 *.log
 /tmp
