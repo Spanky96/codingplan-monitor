@@ -31,7 +31,8 @@
 | GET  | `/api/relay/usage` | ✅ | 中转站今日用量榜单(站内 + 外部资源合并、按模型明细,代理 `/api/user-usage-snapshot`,4 分钟缓存,`force=1` 旁路);`SUB2API_BASE_URL` 未配置时返回 404 |
 | GET | `/api/relay/accounts?page=1&search=…` | ✅ | 分页列出可导入的中转站账号，仅返回展示字段与导入状态 |
 | GET / POST | `/api/relay/subscriptions` | ✅ | 列出本地监控关联 / 添加 `{id,isPublic?}`（默认私有，重复添加不改变可见性） |
-| PATCH / DELETE | `/api/relay/subscriptions/:id` | ✅ | 更新本地可见性 `{isPublic}` 或 OpenAI OAuth 套餐登记 `{planType}`（`null` 清空）/ 解除监控关联，不修改中转站账号 |
+| PATCH / DELETE | `/api/relay/subscriptions/:id` | ✅ | 更新本地可见性 `{isPublic}`、OpenAI OAuth 套餐登记 `{planType}`（`null` 清空）或权重配置 `{weightConfig}`（`null` 重置）/ 解除监控关联，不修改中转站账号 |
+| PUT | `/api/relay/subscriptions/weight/:key` | ✅ | 按监控标识 `{key}` 保存导入订阅的权重配置，body `{weightConfig:{defaultWeight?,strategy?,value?}}`（`null` 重置为默认权重）；看板项不暴露中转站账号 ID，故卡片胶囊走此接口 |
 | GET | `/api/relay/subscriptions/usage` | 可选密码 | 已导入订阅的窗口用量，游客只能读取公开项；`force=1` 仅管理员可请求立即补读 |
 | POST | `/api/relay/subscriptions/refresh` | ✅ | 按本地监控标识 `{key}` 刷新单卡，合并短时间内的重复请求 |
 | GET | `/api/relay/subscriptions/telemetry` | ✅ | 启用后，按监控标识返回已授权账号的调度并发、权重、优先级和今日 Token；不返回中转站账号 ID |
@@ -44,6 +45,12 @@
 **缓存依赖(关键)**:接口纯读内存缓存评分,**绝不会因调用而向 bigmodel.cn 刷新**。缓存由「打开监控面板 → `/api/usage`」填充,5 分钟 TTL。
 
 **默认权重兜底**:token 失效 / 无缓存时,该账号按其「默认权重」配置返回(而非跳过)。默认权重初值 1,可逐账号配置。
+
+**导入的中转站订阅**:带密码的响应还会合并已导入订阅(见 [relay-integration.md](relay-integration.md)),键为订阅名、评分规则与本地账号相同(按 5 小时 / 7 天等窗口的重置时刻算理论进度,取瓶颈,耗尽为 0),再套用该订阅自己的权重策略。
+
+- **只对观测到的额度下结论**:读数里至少有一个额度窗口才导出。读取失败、无权限或尚未读成功时不导出,中转站沿用上次同步的权重——否则一次瞬时失败就会把耗尽(0 = 停调度)的账号按默认权重放回调度。读数存在但窗口全部过期时仍导出默认权重,保证被清零的账号在重置后能恢复。
+- **读数自己保鲜**:读数缺失或超过 60 秒缓存时,带密码的轮询会向中转站后台补读一次(与面板相同的被动批量接口,并发合并、失败后 10 秒冷却),下一次轮询生效。所以没有打开面板时,导出的权重也会跟着最新读数变化,这是本接口唯一会触发的读取,不涉及各平台官方接口。
+- **冲突处理**:订阅名与本地账号同名时本地优先;同名订阅的权重不一致时该名称不导出(中转站只按名称匹配,无从区分)。订阅权重只是增量,关联文件损坏等异常不会影响本地账号的权重同步。
 
 **密码分层**:
 - 不带密码:`GET /api/weights` → 公开账号(`isPublic !== false`,未明确设为私有即默认公开)

@@ -62,7 +62,7 @@ function harness({ admin = true, enabled = true, subscriptions = [], localItems 
         }
     });
     const dir = join(__dirname, '../public/js/app');
-    for (const name of ['core', 'glm-model', 'platform-helpers', 'relay-subscriptions', 'cards', 'modals', 'capacity', 'account-tokens', 'data']) {
+    for (const name of ['core', 'glm-model', 'platform-helpers', 'relay-subscriptions', 'cards', 'modals', 'weights', 'capacity', 'account-tokens', 'data']) {
         const filename = join(dir, name + '.js');
         vm.runInContext(readFileSync(filename, 'utf8'), ui, { filename });
     }
@@ -203,10 +203,10 @@ test('a visible reset boundary clears old values and is rechecked once; hidden b
 });
 
 test('telemetry is keyed across mixed sorting and distinguishes actual zero, stopped, missing, and token expiry', async () => {
-    const rows = [sample('r_zero', [window('five_hour', 0)]), sample('r_busy', [window('five_hour', 80)]),
-        sample('r_unknown', [])];
+    const rows = [sample('r_zero', [window('five_hour', 0)], { weight: 10, weightBase: 10 }),
+        sample('r_busy', [window('five_hour', 80)], { weight: 3, weightBase: 3 }), sample('r_unknown', [])];
     const snapshot = [
-        { key: 'r_zero', capacity: { current: 0, total: 5, enabled: true }, weight: 10, priority: 3,
+        { key: 'r_zero', capacity: { current: 0, total: 5, enabled: true }, weight: 7, priority: 3,
             tokens: { total: 0, models: [], dayEnd: soon } },
         { key: 'r_busy', capacity: { current: 4, total: 4, enabled: false }, weight: 3, priority: 100,
             tokens: { total: 13, models: [{ model: '<name>', total: 13 }], dayEnd: tomorrow } },
@@ -218,8 +218,13 @@ test('telemetry is keyed across mixed sorting and distinguishes actual zero, sto
     } });
     await turn();
     assert.match(card(html, 'r_zero'), />0\|5<[^]*?今日Token 0[^]*?>0</);
-    assert.match(card(html, 'r_zero'), /权重 10[^]*?优先级 3/);
-    assert.match(card(html, 'r_busy'), /已停调度[^]*?4\|4/);
+    // 权重胶囊取 /usage 下发的最终权重(与 /api/weights 同源);
+    // 中转站侧实际生效值(7)与之不一致时单独提示,便于发现尚未同步或账号名未匹配
+    assert.match(card(html, 'r_zero'), /weight-badge w-high"[^>]*>10\.0<\/span>[^]*?cap-pill[^]*?中转站权重 7<[^]*?优先级 3/);
+    assert.doesNotMatch(card(html, 'r_zero'), /权重 10|>7</);
+    assert.match(card(html, 'r_busy'), /weight-badge w-low"[^>]*>3\.0<\/span>[^]*?已停调度[^]*?4\|4/);
+    assert.doesNotMatch(card(html, 'r_busy'), /中转站权重/, 'an agreed synced weight adds no noise');
+    assert.doesNotMatch(card(html, 'r_unknown'), /weight-badge|中转站权重/);
     assert.match(card(html, 'r_unknown'), /—\|2/);
     assert.doesNotMatch(html(), /999|777|<name>/);
     ui.capacityMap = { [local.name]: { current: 2, total: 6 } };
@@ -326,4 +331,181 @@ test('a failed guest membership check clears cards and open modal', async () => 
     assert.match(html(), /中转站用量加载失败/);
     assert.equal(el('modalOverlay').classList.contains('active'), false);
     assert.equal(el('modalBody').innerHTML, '');
+});
+
+test('an OpenAI Pro subscription shows the five-hour window as unlimited in cards and rings', async () => {
+    const pro = sample('r_pro', [{ key: 'five_hour', unlimited: true }, window('seven_day', 40)], { planLabel: 'Pro $100' });
+    const { ui, html } = harness({ subscriptions: [pro] });
+    await turn();
+    const block = card(html, pro.key);
+    assert.match(block, /<span class="limit-name">5 小时<\/span><span class="limit-value limit-infinite">∞<\/span><\/div><\/div><div class="limit-row"><div class="limit-label"><span class="limit-name">7 天/);
+    assert.equal((block.match(/class="limit-bar-seg"/g) || []).length, 1, 'only the weekly window draws a bar');
+    assert.doesNotMatch(block, /5 小时[^]*?—|已到重置时间 12\/01 08:00/);
+    ui.setViewMode('list');
+    assert.match(card(html, pro.key), /ring-center"><span class="rc-label" style="visibility:hidden">\.<\/span><span class="rc-pct" style="color:#52c41a">∞<\/span><span class="rc-label">无限</);
+    assert.match(card(html, pro.key), /rc-label">7 天<\/span><span class="rc-pct">40%/);
+    assert.equal((card(html, pro.key).match(/ring-fill/g) || []).length, 1, 'the unlimited ring has no fill arc');
+});
+
+test('both relay windows carry a reset-based waterline and the weekly bar marks today’s increment', async () => {
+    const fiveHourReset = new Date(start + 4 * 3600000).toISOString();
+    const item = sample('r_one', [window('five_hour', 40, fiveHourReset), window('seven_day', 45, tomorrow,
+        { today: { from: 25, to: 45, since: start - 3600000, source: 'sample' } })]);
+    const { ui, html } = harness({ subscriptions: [item] });
+    await turn();
+    const block = card(html, item.key);
+    assert.equal((block.match(/class="theo-marker"/g) || []).length, 2);
+    const fiveHourRow = block.slice(block.indexOf('5 小时'), block.indexOf('7 天'));
+    assert.match(fiveHourRow, /class="theo-marker" style="left:20%"/);
+    assert.match(fiveHourRow, /理论 20%/);
+    assert.doesNotMatch(fiveHourRow, /seg-past/, 'the short window has no today stripes, like GLM');
+    assert.match(fiveHourRow, /seg-charge/, 'the short window keeps the charging sweep, like GLM');
+    const weekRow = block.slice(block.indexOf('7 天'));
+    // 分段条内按段计算:0–20% 整段斜纹,20–40% 段内 25% 斜纹 + 75% 今日实色,40–60% 段全部今日
+    assert.match(weekRow, /<i class="seg-past" style="left:0;width:100%"><\/i><\/div><div class="seg"><div class="seg-fill fill-green" style="width:100%"><\/div><i class="seg-past" style="left:0;width:25%"><\/i><i class="seg-charge" style="left:25%;width:75%"><\/i><\/div><div class="seg"><div class="seg-fill fill-green" style="width:25%"><\/div><i class="seg-charge" style="left:0%;width:25%"><\/i>/);
+    assert.match(weekRow, /今日 19:00 起 \+1 格：25% → 45%。斜纹为今日之前累计。/);
+    ui.setViewMode('list');
+    const list = card(html, item.key);
+    assert.equal((list.match(/class="ring-theo"/g) || []).length, 2);
+    assert.match(list, /class="ring-day"[^>]*stroke-dasharray="20 80" stroke-dashoffset="-25"/);
+    assert.match(list, /斜纹为今日之前累计/);
+});
+
+test('an incomplete today baseline never draws stripes', async () => {
+    const broken = [undefined, { from: 30, to: 60, since: 'bad', source: 'sample' }, { from: 50, to: 45, since: start, source: 'sample' }];
+    const item = sample('r_one', broken.map((today, i) => window('seven_day', 45, tomorrow, { today })).concat([window('five_hour', 10)]));
+    const { html } = harness({ subscriptions: [item] });
+    await turn();
+    assert.equal((card(html, item.key).match(/class="seg-past"/g) || []).length, 0);
+    assert.doesNotMatch(card(html, item.key), /斜纹/);
+});
+
+test('the relay weight badge opens a config dialog that saves by opaque key and refreshes the badge', async () => {
+    const initial = sample('r_one', [window('five_hour', 10), window('seven_day', 40)],
+        { weight: 4, weightBase: 4, weightConfig: { defaultWeight: 1, strategy: 'B', value: 1 } });
+    const savedItem = { ...initial, weight: 2.5, weightConfig: { defaultWeight: 1, strategy: 'A', value: 2.5 } };
+    let current = initial;
+    const { ui, html, el, calls } = harness({ subscriptions: [initial], routes: {
+        [base + '/usage']: () => response({ items: [current] }),
+        [base + '/weight/' + initial.key]: () => { current = savedItem; return response({ success: true }); }
+    } });
+    await turn();
+    assert.match(card(html, initial.key), /class="weight-badge w-mid" onclick="event\.stopPropagation\(\);openRelayWeightConfig\('r_one'\)"[^>]*>4\.0</);
+    ui.openRelayWeightConfig(initial.key);
+    assert.equal(el('weightOverlay').classList.contains('active'), true);
+    assert.match(el('weightBody').innerHTML, /id="rw_base_info"/);
+    assert.equal(el('rw_base_info').textContent, '当前权重(base)= 4，按所选策略计算(默认权重仅兜底)');
+    assert.equal(el('rw_preview').textContent, '4.0');
+    el('rw_default').value = '1';
+    el('rw_strategy').value = 'A';
+    el('rw_value').value = '2.5';
+    ui.updateRelayWeightPreview();
+    assert.equal(el('rw_preview').textContent, '2.5');
+    ui.saveRelayWeightConfig();
+    for (let i = 0; i < 6; i++) await turn();
+    const [save] = calls.filter(call => call.url === base + '/weight/' + initial.key);
+    assert.equal(save.method, 'PUT');
+    assert.deepEqual(JSON.parse(save.body), { weightConfig: { defaultWeight: 1, strategy: 'A', value: 2.5 } });
+    assert.equal(el('weightOverlay').classList.contains('active'), false);
+    assert.match(card(html, initial.key), /weight-badge w-low"[^>]*>2\.5</);
+    assert.ok(calls.filter(call => call.url === base + '/usage').length >= 2, 'the badge reloads the usage list');
+    assert.ok(!calls.some(call => call.method === 'PUT' && /\/api\/weights\/config\//.test(call.url)), 'relay keys never hit the local account config');
+});
+
+test('a failed relay weight save keeps the dialog and the previous badge', async () => {
+    const initial = sample('r_one', [window('five_hour', 10)], { weight: 4, weightBase: 4 });
+    const { ui, html, el } = harness({ subscriptions: [initial], routes: {
+        [base + '/weight/' + initial.key]: () => response({ error: '权重配置无效' }, 400)
+    } });
+    const alerts = [];
+    ui.alert = message => alerts.push(message);
+    await turn();
+    ui.openRelayWeightConfig(initial.key);
+    ui.saveRelayWeightConfig();
+    for (let i = 0; i < 4; i++) await turn();
+    assert.deepEqual(alerts, ['保存失败: 权重配置无效']);
+    assert.equal(el('weightOverlay').classList.contains('active'), true);
+    assert.match(card(html, initial.key), /weight-badge w-mid"[^>]*>4\.0</);
+});
+
+test('relay weight badges are admin-only and appear without telemetry', async () => {
+    const item = sample('r_one', [window('five_hour', 10)], { weight: 4, weightBase: 4 });
+    const guest = harness({ admin: false, subscriptions: [item] });
+    await turn();
+    assert.doesNotMatch(guest.html(), /weight-badge|cap-pill|优先级/);
+    const offline = harness({ enabled: false, subscriptions: [item] });
+    await turn();
+    assert.match(card(offline.html, item.key), /weight-badge w-mid"[^>]*>4\.0</);
+    assert.doesNotMatch(card(offline.html, item.key), /cap-pill|优先级/);
+});
+
+test('MiniMax weekly windows with a today baseline render stripes, charge glow and a ring day arc', async () => {
+    const { ui } = harness({});
+    const five = { label: '5h 限额', usedPct: 10, resetMs: Date.parse(tomorrow), periodMs: 5 * 3600000, segments: 5 };
+    const weekly = { label: '周限额', usedPct: 45, resetMs: Date.parse(tomorrow), periodMs: 7 * 86400000, segments: 5,
+        today: { from: 25, to: 45, since: start - 3600000, source: 'sample' } };
+    const rows = ui.minimaxUsageRows({ windows: [five, weekly] });
+    assert.doesNotMatch(rows.slice(0, rows.indexOf('周限额')), /seg-past|seg-charge/, 'the short window keeps its plain bar');
+    const weekRow = rows.slice(rows.indexOf('周限额'));
+    assert.match(weekRow, /<i class="seg-past" style="left:0;width:100%"><\/i><\/div><div class="seg"><div class="seg-fill fill-green" style="width:100%"><\/div><i class="seg-past" style="left:0;width:25%"><\/i><i class="seg-charge" style="left:25%;width:75%"><\/i><\/div><div class="seg"><div class="seg-fill fill-green" style="width:25%"><\/div><i class="seg-charge" style="left:0%;width:25%"><\/i>/);
+    assert.match(weekRow, /class="theo-marker"/);
+    assert.match(weekRow, /已用 45%/);
+    assert.match(weekRow, /重置 12\/02 08:00/);
+    assert.match(weekRow, /今日 19:00 起 \+1 格：25% → 45%。斜纹为今日之前累计。/);
+    const rings = ui.getRings({ success: true, platform: 'minimax', data: { usage: { windows: [five, weekly] } } });
+    assert.equal(rings[0].today, null);
+    assert.equal(rings[1].today.from, 25);
+    assert.match(rings[1].title, /重置后|\d\d:\d\d 起 1 格/);
+    // 无今日基线(或数据不完整)时保持原渲染
+    const plain = ui.minimaxUsageRows({ windows: [{ ...weekly, today: undefined }, { ...weekly, label: '周限额 2', today: { from: 50, to: 45 } }] });
+    assert.doesNotMatch(plain, /seg-past|seg-charge/);
+    assert.match(plain, /class="theo-marker"/);
+});
+
+test('local accounts and imported subscriptions share one weight dialog whose preview always matches what is saved', async () => {
+    const localOnly = harness({ localItems: [local] });
+    await turn();
+    // 本地账号:控件前缀 w_,沿用原有文案与回调
+    localOnly.ui.weightsDetail = { [local.name]: { defaultWeight: 2, strategy: 'B', value: 1, configValue: 1, base: 3 } };
+    localOnly.ui.openWeightConfig(local.index);
+    const localBody = localOnly.el('weightBody').innerHTML;
+    assert.match(localBody, /id="w_default" value="2" oninput="updateWeightPreview\(\)"/);
+    assert.match(localBody, /onchange="updateWeightPreview\(\)"/);
+    assert.match(localBody, /默认权重\(token 失效 \/ 无缓存时使用,0~10\)/);
+    assert.match(localBody, /onclick="saveWeightConfig\(\)"/);
+    assert.equal(localOnly.el('w_preview').textContent, '3.0');
+    assert.match(localOnly.el('w_base_info').textContent, /^当前权重\(base\)= 3/);
+    localOnly.el('w_strategy').value = 'A';
+    localOnly.el('w_value').value = '';
+    localOnly.ui.updateWeightPreview();
+    assert.equal(localOnly.el('w_preview').textContent, '1.0', 'a blank strategy value previews as the 1 that is saved');
+
+    // 导入订阅:同一模板,控件前缀 rw_
+    const unread = sample('r_unread', [], { weight: 3, weightConfig: { defaultWeight: 3, strategy: 'B', value: 1 } });
+    const saves = [];
+    const relay = harness({ subscriptions: [unread], routes: {
+        [base + '/weight/' + unread.key]: options => { saves.push(options); return response({ success: true }); }
+    } });
+    await turn();
+    relay.ui.openRelayWeightConfig(unread.key);
+    const relayBody = relay.el('weightBody').innerHTML;
+    assert.match(relayBody, /id="rw_default" value="3" oninput="updateRelayWeightPreview\(\)"/);
+    assert.match(relayBody, /onclick="saveRelayWeightConfig\(\)"/);
+    assert.equal(relay.el('rw_preview').textContent, '3.0');
+    assert.match(relay.el('rw_base_info').textContent, /^暂无用量读数 → 使用默认权重 3\.0$/);
+    // 默认权重留空:预览与保存都沿用当前配置的 3(此前预览按 1、保存却按 5)
+    relay.el('rw_default').value = '';
+    relay.el('rw_strategy').value = 'B';   // 桩元素不会解析 innerHTML,需显式赋值
+    relay.ui.updateRelayWeightPreview();
+    assert.equal(relay.el('rw_preview').textContent, '3.0');
+    relay.ui.saveRelayWeightConfig();
+    for (let i = 0; i < 4; i++) await turn();
+    assert.deepEqual(JSON.parse(saves[0].body), { weightConfig: { defaultWeight: 3, strategy: 'B', value: 1 } });
+
+    // 耗尽订阅:预览旁注明最终权重恒为 0
+    const spent = sample('r_spent', [window('five_hour', 100)], { weight: 0, weightBase: 0, weightExhausted: true });
+    const exhausted = harness({ subscriptions: [spent] });
+    await turn();
+    exhausted.ui.openRelayWeightConfig(spent.key);
+    assert.match(exhausted.el('rw_base_info').textContent, /有额度窗口已耗尽，最终权重恒为 0$/);
 });

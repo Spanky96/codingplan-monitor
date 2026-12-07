@@ -12,6 +12,7 @@ var relayUsageTimer = null, relayCardRefreshes = new Map(), relayManualReadings 
 var relayTelemetry = new Map(), relayTelemetrySession = null;
 var relayTelemetryRequest = 0, relayTelemetryPending = false, relayTelemetryStartedAt = null;
 var relayTelemetryExpiry = null, relayDetailKey = null;
+var _relayWeightEditKey = null;
 
 function resetRelayTelemetry() {
   relayTelemetryRequest++;
@@ -323,6 +324,11 @@ function relayDate(value) {
 
 function relayWindowReading(windowData, platform) {
   var key = windowData.key, resetMs = relayWindowReset(windowData);
+  var label = Object.hasOwn(RELAY_WINDOW_LABELS, key) ? RELAY_WINDOW_LABELS[key] : key;
+  // OpenAI Pro 等登记套餐无 5 小时限制 → 无限额度
+  if (windowData.unlimited === true) {
+    return { label: label, unlimited: true, pct: null, requests: '', reset: '', today: null };
+  }
   var past = windowData.expired === true || (Number.isFinite(resetMs) && resetMs <= Date.now());
   var used = windowData.usedPercent;
   var invalidUntimed = !Number.isFinite(resetMs) && (relayUsageState === 'error' || (platform === 'openai' && used === 0));
@@ -330,16 +336,22 @@ function relayWindowReading(windowData, platform) {
   var requests = !past && !invalidUntimed && Number.isSafeInteger(windowData.usedRequests) && windowData.usedRequests >= 0
     ? '调用 ' + windowData.usedRequests + (Number.isSafeInteger(windowData.limitRequests) && windowData.limitRequests > 0 ? ' / ' + windowData.limitRequests : '') : '';
   var reset = relayDate(windowData.resetsAt);
+  // today = 7 天窗口的今日增量(与 MiniMax 周窗口同一套读数与文案:斜纹=今日之前累计)
   return {
-    label: Object.hasOwn(RELAY_WINDOW_LABELS, key) ? RELAY_WINDOW_LABELS[key] : key,
-    pct: pct, requests: requests, reset: reset ? (past ? '已到重置时间 ' : '重置 ') + reset : ''
+    label: label,
+    pct: pct, requests: requests, reset: reset ? (past ? '已到重置时间 ' : '重置 ') + reset : '',
+    today: past || pct === null ? null : windowsContractDay(windowData)
   };
 }
 
-function relayWeeklyWaterline(windowData) {
+// 理论水位线:5 小时窗与 7 天窗都按各自重置时刻推进(与智谱 5h/每周同款)
+function relayWindowWaterline(windowData) {
+  var periodMs = windowData.key === 'five_hour' ? GLM_PERIOD_5H_MS
+    : windowData.key === 'seven_day' ? GLM_PERIOD_WEEK_MS : 0;
   var reset = relayWindowReset(windowData);
-  if (windowData.key !== 'seven_day' || windowData.expired === true || !Number.isFinite(reset) || reset <= Date.now()) return -1;
-  return glmTheoPct(reset, GLM_PERIOD_WEEK_MS);
+  if (!periodMs || windowData.expired === true || windowData.unlimited === true
+    || !Number.isFinite(reset) || reset <= Date.now()) return -1;
+  return glmTheoPct(reset, periodMs);
 }
 
 function relayMaxPct(item) {
@@ -357,14 +369,23 @@ function relayQuotaHTML(item, isList) {
   if (platform !== 'openai' && platform !== 'anthropic') primary = primary.filter(function(windowData) { return windows.includes(windowData); });
   function primaryHTML(windowData) {
     var reading = relayWindowReading(windowData, platform);
+    if (reading.unlimited) {
+      if (isList) return renderRing({ label: reading.label, unlimited: true, title: reading.label + ' 无限额度' });
+      return renderUnlimitedRow(esc(reading.label));
+    }
     var value = reading.pct === null ? '—' : '已用 ' + reading.pct + '%';
-    var theoPct = relayWeeklyWaterline(windowData);
-    if (isList) return renderRing({ ...reading, exactPercent: true, segments: RELAY_BAR_SEGMENTS, theoPct: theoPct,
-      title: [reading.label, value, reading.requests, reading.reset].filter(Boolean).join(' · '), caption: reading.reset, value: reading.requests });
+    var theoPct = relayWindowWaterline(windowData);
+    var today = reading.today;
+    if (isList) {
+      var ringTitle = [reading.label, value, reading.requests, reading.reset].filter(Boolean).join(' · ')
+        + (today ? ' · ' + today.label + ' · ' + today.tip : '');
+      return renderRing({ ...reading, exactPercent: true, segments: RELAY_BAR_SEGMENTS, theoPct: theoPct, today: today,
+        title: ringTitle, caption: reading.reset, value: reading.requests });
+    }
     var caption = [reading.reset, reading.requests].filter(Boolean).join(' · ');
     var tension = theoPct >= 0 ? renderUsageTension(reading.pct, theoPct) : '';
     return '<div class="limit-row"><div class="limit-label"><span class="limit-name">' + esc(reading.label)
-      + '</span><span class="limit-value">' + value + '</span></div>' + renderSegmentedUsageBar(reading.pct, RELAY_BAR_SEGMENTS, { theoPct: theoPct })
+      + '</span><span class="limit-value">' + value + '</span></div>' + renderSegmentedUsageBar(reading.pct, RELAY_BAR_SEGMENTS, { theoPct: theoPct, today: today, charge: true })
       + tension + (caption ? '<div class="relay-quota-caption">' + esc(caption) + '</div>' : '') + '</div>';
   }
   var extra = windows.filter(function(windowData) { return RELAY_PRIMARY_WINDOWS.indexOf(windowData.key) < 0; }).map(function(windowData) {
@@ -393,13 +414,30 @@ function relayPlatformTag(platform) {
     : '<span class="platform-tag relay-platform">' + esc(relayPlatformLabel(platform)) + '</span>';
 }
 
+// 权重胶囊(管理员,可点击配置):与智谱等本地账号同款徽标;
+// 数值 = 后端按导入订阅自身窗口评分 + weightConfig 计算的最终权重,与 /api/weights 导出一致
+function relayWeightBadgeHTML(item) {
+  if (!isAdmin() || !Number.isFinite(item.weight)) return '';
+  var w = item.weight;
+  var cls = 'weight-badge ' + (w === 0 ? 'w-0' : w <= 3 ? 'w-low' : w <= 7 ? 'w-mid' : 'w-high');
+  return '<span class="' + cls + '" onclick="event.stopPropagation();openRelayWeightConfig(\'' + esc(item.key)
+    + '\')" title="点击查看权重与调度策略" style="cursor:pointer">' + w.toFixed(1) + '</span>';
+}
+
+// 中转站侧当前生效的权重:与 Usage 的计算值不一致时才显示,用来发现「尚未同步 / 账号名未匹配 /
+// 中转站侧被手动改过」——徽标只代表 Usage 打算下发的权重。
+function relaySyncedWeightHTML(item, synced) {
+  if (!Number.isFinite(item.weight) || !Number.isFinite(synced) || synced === item.weight) return '';
+  return '<span class="relay-metric" title="中转站当前生效的权重：按账号名同步、略有延迟；与此处不一致说明尚未同步、名称未匹配或中转站侧被改过">中转站权重 ' + synced + '</span>';
+}
+
 function relayTelemetryBadges(item) {
-  if (!canViewRelaySubscriptionTelemetry()) return { dispatch: '', tokens: '' };
+  var weightBadge = relayWeightBadgeHTML(item);
+  if (!canViewRelaySubscriptionTelemetry()) return { dispatch: weightBadge, tokens: '' };
   var snapshot = relayTelemetryFor(item.key) || {};
-  var weight = snapshot.weight == null ? '—' : snapshot.weight;
   var priority = snapshot.priority == null ? '—' : snapshot.priority;
   return {
-    dispatch: '<span class="relay-metric">权重 ' + weight + '</span>' + renderRelayCapacityBadge(snapshot.capacity)
+    dispatch: weightBadge + renderRelayCapacityBadge(snapshot.capacity) + relaySyncedWeightHTML(item, snapshot.weight)
       + '<span class="relay-metric" title="数字越小越优先">优先级 ' + priority + '</span>',
     tokens: relayAccountTokenBadgeHTML(snapshot.tokens)
   };
@@ -468,10 +506,65 @@ function syncRelaySubscriptionDetail() {
   title.textContent = row.name;
   var platform = relayPlatformTag(row.platform);
   var badges = relayTelemetryBadges(row.item);
+  var telemetry = canViewRelaySubscriptionTelemetry();
+  var showDispatch = telemetry || (isAdmin() && Number.isFinite(row.item.weight));
   body.innerHTML = '<div class="relay-detail"><div class="relay-detail-source">' + platform
     + '<span class="relay-quota-caption">Sub2API · 只读监控</span><span class="card-status ' + status.css + '">' + status.label + '</span></div>'
     + '<section class="info-section"><h3 class="info-section-title">额度与重置</h3>' + relayQuotaHTML(row.item, false) + '</section>'
-    + (canViewRelaySubscriptionTelemetry() ? '<section class="info-section"><h3 class="info-section-title">调度与今日 Token</h3>'
-      + '<div class="relay-telemetry">' + badges.dispatch + badges.tokens + '</div>'
-      + relayAccountTokenDetailHTML((relayTelemetryFor(row.item.key) || {}).tokens) + '</section>' : '') + '</div>';
+    + (showDispatch ? '<section class="info-section"><h3 class="info-section-title">' + (telemetry ? '调度与今日 Token' : '调度') + '</h3>'
+      + '<div class="relay-telemetry">' + badges.dispatch + (telemetry ? badges.tokens : '') + '</div>'
+      + (telemetry ? relayAccountTokenDetailHTML((relayTelemetryFor(row.item.key) || {}).tokens) : '') + '</section>' : '') + '</div>';
+}
+
+// ============ 导入订阅权重配置(管理员):复用本地账号的弹窗模板与策略预览 ============
+var RELAY_WEIGHT_DIALOG = Object.freeze({
+  prefix: 'rw_', preview: 'updateRelayWeightPreview', save: 'saveRelayWeightConfig',
+  defaultLabel: '默认权重(无用量读数时使用,0~10)', note: '(钳制到 0~10，中转站按账号名同步)'
+});
+
+function relaySubscriptionByKey(key) {
+  return relayVisibleUsage().find(function(item) { return item.key === key; }) || null;
+}
+
+function updateRelayWeightPreview() {
+  var item = relaySubscriptionByKey(_relayWeightEditKey);
+  if (!item) return;
+  var base = Number.isFinite(item.weightBase) ? item.weightBase : null;
+  var values = weightConfigFormValues(RELAY_WEIGHT_DIALOG.prefix, item.weightConfig || {});
+  var raw = (base == null) ? values.defaultWeight : applyStrategyFE(base, values.strategy, values.value);
+  document.getElementById('rw_preview').textContent = clamp10FE(raw).toFixed(1);
+  // 与后端一致:任一额度窗口耗尽时权重恒为 0,预览值仅供参考
+  var exhausted = item.weightExhausted === true ? '；有额度窗口已耗尽，最终权重恒为 0' : '';
+  document.getElementById('rw_base_info').textContent = (base == null
+    ? '暂无用量读数 → 使用默认权重 ' + clamp10FE(values.defaultWeight).toFixed(1)
+    : '当前权重(base)= ' + base + '，按所选策略计算(默认权重仅兜底)') + exhausted;
+}
+
+function openRelayWeightConfig(key) {
+  var item = relaySubscriptionByKey(key);
+  if (!item || !isAdmin()) return;
+  _relayWeightEditKey = key;
+  showWeightConfigDialog(Object.assign({}, RELAY_WEIGHT_DIALOG, { name: item.name, config: item.weightConfig || {},
+    updatePreview: updateRelayWeightPreview }));
+}
+
+function saveRelayWeightConfig() {
+  var item = relaySubscriptionByKey(_relayWeightEditKey);
+  if (!item) return;
+  var body = { weightConfig: weightConfigFormValues(RELAY_WEIGHT_DIALOG.prefix, item.weightConfig || {}) };
+  var session = captureAdminSession();
+  // 看板项只带不透明 key(不暴露中转站账号 ID),权重配置按 key 保存
+  fetch(API_PREFIX + RELAY_SUBSCRIPTIONS_PATH + '/weight/' + encodeURIComponent(item.key), { method: 'PUT', headers: authHeaders(), body: JSON.stringify(body) })
+    .then(function(r) {
+      if (r.status === 401) { logoutAdmin(); return null; }
+      if (r.ok) return r.json();
+      return r.json().then(function(d) { throw new Error(d && d.error ? d.error : ('HTTP ' + r.status)); },
+        function() { throw new Error('HTTP ' + r.status); });
+    })
+    .then(function(d) {
+      if (!d || !isCurrentAdminSession(session)) return;
+      closeModal('weightOverlay');
+      loadRelayUsage();   // 刷新徽标(权重在 /usage 响应里重算)
+    })
+    .catch(function(e) { if (isCurrentAdminSession(session)) alert('保存失败: ' + e.message); });
 }

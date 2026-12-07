@@ -513,3 +513,56 @@ test('the scoped key never follows an upstream redirect to another origin', { ti
     assertScopedCalls(relay);
     assert.deepEqual(target.calls(), []);
 });
+
+test('/api/weights exports imported subscription weights for password holders only, warming a cold cache in the background', { timeout: TIMEOUT_MS }, async (t) => {
+    const clash = 'OpenAI fixture';   // 与本地 sub2api 账号同名:本地账号优先
+    const accounts = [account(1, 'Plan fixture'), account(2, clash)];
+    const relay = await fakeRelay(t, accounts, { batch: async ({ account_ids: ids }) => {
+        await delay(60);   // 让并发的冷启动轮询重叠,验证合并为一次批量
+        return { usage: Object.fromEntries(ids.map((id) => [id, validUsage(id === 2 ? 115 : 29)])), errors: {} };
+    } });
+    const dir = await fixtureDir(t);
+    const app = await startApp(t, dir, relay.baseUrl);
+    for (const { id } of accounts) await select(app, id);
+    const authed = '/api/weights?password=' + encodeURIComponent(ADMIN_PASSWORD);
+    // 冷缓存:游客轮询既不导出也不触发读取
+    assert.equal(Object.hasOwn(json(await app.request('/api/weights', { admin: false })), 'Plan fixture'), false);
+    await delay(120);
+    assert.deepEqual(relay.batches(), []);
+    // 冷缓存:带密码轮询本次不导出(中转站沿用上次同步的权重),只在后台补读一次;并发轮询合并
+    for (const response of await Promise.all([app.request(authed), app.request(authed)])) {
+        assert.equal(Object.hasOwn(json(response), 'Plan fixture'), false);
+    }
+    await delay(150);
+    assert.equal(relay.batches().length, 1, 'concurrent cold polls share one background read');
+    const [plan, exhausted] = json(await app.request(USAGE)).items;
+    assert.deepEqual([plan.weight, exhausted.weight], [5, 0]);
+    let exported = json(await app.request(authed));
+    // 7 天 29%(无有效理论进度 → 用量分桶 5),5 小时 0%(6):瓶颈 5;耗尽订阅 0
+    assert.equal(exported['Plan fixture'], 5);
+    assert.equal(exported[clash], 1, 'a same-named local account keeps its own weight');
+    assert.equal(Object.hasOwn(json(await app.request('/api/weights', { admin: false })), 'Plan fixture'), false);
+    assert.deepEqual(json(await app.request(`${SUBSCRIPTIONS}/weight/${plan.key}`, { method: 'PUT', body: { weightConfig: { strategy: 'A', value: 7 } } })), { success: true });
+    assert.equal(json(await app.request(authed))['Plan fixture'], 7);
+    assert.equal(relay.batches().length, 1, 'a warm cache serves weight polls without relay reads');
+    await app.stop();
+    // 重启后缓存是冷的:游客轮询不触发读取,带密码轮询后台补读后下一次即可导出
+    const before = relay.batches().length;
+    const restarted = await startApp(t, dir, relay.baseUrl);
+    json(await restarted.request('/api/weights', { admin: false }));
+    await delay(120);
+    assert.equal(relay.batches().length, before);
+    for (const response of await Promise.all([restarted.request(authed), restarted.request(authed)])) {
+        assert.equal(Object.hasOwn(json(response), 'Plan fixture'), false);
+    }
+    await delay(150);
+    assert.equal(relay.batches().length, before + 1, 'concurrent cold polls share one background read');
+    assert.equal(json(await restarted.request(authed))['Plan fixture'], 7, 'the saved strategy survives a restart');
+    // 删除关联后不再导出
+    json(await restarted.request(`${SUBSCRIPTIONS}/1`, { method: 'DELETE' }), 200);
+    assert.equal(Object.hasOwn(json(await restarted.request(authed)), 'Plan fixture'), false);
+    // 关联文件损坏:订阅权重不可用,但不能拖垮本地账号的权重同步
+    await writeFile(join(dir, 'accounts.json.relay-subscriptions.json'), '{not json');
+    assert.deepEqual(json(await restarted.request(authed)), { [clash]: 1 });
+    for (const file of await readdir(dir)) assertRedacted(await readFile(join(dir, file), 'utf8'));
+});

@@ -1,6 +1,6 @@
 // ============ MiniMax Token Plan 账号（platform.minimaxi.com）============
 var { httpsGet } = require('../../lib/http');
-var { setCache } = require('../cache');
+var { setCache, withMinimaxDay } = require('../cache');
 var { pad2 } = require('../../lib/util');
 
 // ============ MiniMax Token Plan 账号（platform.minimaxi.com）============
@@ -191,7 +191,8 @@ async function fetchMiniMaxModelUsage(account, period) {
 }
 
 // MiniMax 抓取:并行调套餐消息盒子 + 用量接口(remains_percent) + 官方订阅接口(charge/combo)。
-// 用量契约: data.usage.windows = [{ label, usedPct 或 used+quota, resetMs, periodMs, segments? }]
+// 用量契约: data.usage.windows = [{ label, usedPct 或 used+quota, resetMs, periodMs, segments?, today? }]
+// (today = 周窗口今日增量基线,由 withMinimaxDay 在写缓存前补上)
 // 到期以官方订阅接口的 current_subscribe 为准,消息盒子通知兜底(续费后通知可能停留在上一周期)。
 // 用量/订阅接口软失败(返回 null)→ 用量显示「待接入」占位、到期退回通知兜底;消息盒子失败则整体抛错(凭据失效)
 async function fetchMiniMaxUsage(account, index) {
@@ -224,6 +225,7 @@ async function fetchMiniMaxUsage(account, index) {
             success: true,
             cachedAt: Date.now()
         };
+        result = withMinimaxDay(result, account);
         setCache(index, result);
         return result;
     } catch (err) {

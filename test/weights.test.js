@@ -244,3 +244,36 @@ test('balance score maps usd magnitude to 1-6 tiers', function() {
     assert.equal(weights.balanceScore(6), 2);
     assert.equal(weights.balanceScore(0.5), 1);
 });
+
+// 中转站导入订阅评分:reading.windows = { key, usedPercent, resetsAt, expired?, unlimited? }
+test('relay subscription scores use reset-based windows with the same bottleneck and exhaustion rules', function() {
+    var iso = function(ms) { return new Date(ms).toISOString(); };
+    var relaxed = weights.scoreRelaySubscription({ windows: [
+        { key: 'five_hour', usedPercent: 10, resetsAt: iso(Date.now() + 2 * 3600000) },
+        { key: 'seven_day', usedPercent: 40, resetsAt: iso(Date.now() + 3.5 * 86400000) }
+    ] });
+    // 5h: 理论 60%,比值 0.17 → 6;7d: 理论 50%,比值 0.8 → 5;瓶颈取最小
+    assert.deepEqual([relaxed.weight, relaxed.exhausted, relaxed.score7d, relaxed.used7d, relaxed.theo7d], [5, false, 5, 40, 50]);
+    assert.equal(weights.scoreRelaySubscription({ windows: [
+        { key: 'five_hour', usedPercent: 0 }, { key: 'seven_day', usedPercent: 100, resetsAt: iso(Date.now() + 86400000) }
+    ] }).weight, 0, 'an exhausted window zeroes the subscription');
+    assert.equal(weights.scoreRelaySubscription({ windows: [{ key: 'seven_day', usedPercent: 142.5, resetsAt: iso(Date.now() + 86400000) }] }).exhausted, true,
+        'overage is clamped and counts as exhausted');
+    // 无限(OpenAI Pro 无 5 小时限)与已过期窗口不参与;其余窗口按各自周期(日窗/分钟窗等)算理论进度
+    assert.deepEqual(weights.relaySubscriptionWindows({ windows: [
+        { key: 'five_hour', unlimited: true }, { key: 'seven_day', expired: true }, { key: 'gemini_pro_daily', usedPercent: 99, resetsAt: iso(Date.now()) }
+    ] }).map(function(w) { return [w.label, w.score]; }), [['gemini_pro_daily', 4]],
+        'a daily window resetting now is at 100% of its theoretical progress, so 99% used scores as on pace');
+    assert.deepEqual(weights.relaySubscriptionWindows({ windows: [
+        { key: 'five_hour', unlimited: true }, { key: 'seven_day', expired: true }, { key: 'seven_day_sonnet', usedPercent: 30, resetsAt: iso(Date.now() + 86400000) }
+    ] }).map(function(w) { return [w.label, w.score]; }), [['seven_day_sonnet', 6]], 'unlimited and expired windows are skipped');
+    assert.equal(weights.scoreRelaySubscription({ windows: [{ key: 'five_hour', unlimited: true }] }), null, 'no scorable window → null → default weight');
+    assert.equal(weights.scoreRelaySubscription(null), null);
+    // 无重置时间:退回纯用量分桶
+    assert.equal(weights.scoreRelaySubscription({ windows: [{ key: 'seven_day', usedPercent: 40 }] }).weight, 4);
+    // 无读数(base=null):走默认权重而非策略值,与本地账号「token 失效/无缓存」兜底一致
+    var noReading = weights.getWeightConfig({ weightConfig: { defaultWeight: 3, strategy: 'A', value: 7 } });
+    assert.deepEqual([weights.finalWeight(null, noReading), weights.finalWeight(weights.scoreRelaySubscription(null), noReading)], [3, 3]);
+    // 读数存在但窗口全部过期/无限 → base 仍为 null → 默认权重(导出后可把耗尽清零的账号恢复)
+    assert.equal(weights.scoreRelaySubscription({ state: 'ok', windows: [{ key: 'five_hour', unlimited: true }, { key: 'seven_day', expired: true }] }), null);
+});

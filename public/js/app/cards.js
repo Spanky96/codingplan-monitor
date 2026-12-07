@@ -491,7 +491,9 @@ function cardHeaderStatus(button, name, status) {
           var pct = typeof w.usedPct === 'number' ? w.usedPct : (w.quota > 0 ? ((w.used || 0) / w.quota) * 100 : 0);
           var val = typeof w.usedPct === 'number' ? pct.toFixed(1) + '%' : ((w.used || 0) + '/' + w.quota);
           var resetIso = w.resetMs ? new Date(w.resetMs).toISOString() : null;
-          push(w.label || '额度', pct, val, { segments: w.segments || 0, theoPct: w.periodMs ? theoPctFromEnd(resetIso, w.periodMs) : -1, title: (w.label || '额度') + ' ' + val });
+          var today = windowsContractDay(w);
+          push(w.label || '额度', pct, val, { segments: w.segments || 0, theoPct: w.periodMs ? theoPctFromEnd(resetIso, w.periodMs) : -1, today: today,
+            title: (w.label || '额度') + ' ' + val + (today ? ' · ' + today.label + ' · ' + today.tip : '') });
         });
         return rings;
       }
@@ -692,7 +694,8 @@ function cardHeaderStatus(button, name, status) {
       if (mode === 'tension') return [relayItem ? relayMaxPct(relayItem) : getAccMaxPct(row.acc)];
       var snapshot = relayItem ? relayTelemetryFor(relayItem.key) : null;
       var name = row.acc && row.acc.name;
-      var weight = relayItem ? snapshot && snapshot.weight : name && weightsMap[name];
+      // 导入订阅权重 = 后端按窗口评分 + weightConfig 计算的最终权重(与 /api/weights 一致)
+      var weight = relayItem ? relayItem.weight : name && weightsMap[name];
       if (mode === 'weight') return [weight];
       var cap = relayItem ? snapshot && snapshot.capacity : name && capacityMap[name];
       return cap && Number.isFinite(cap.current) ? [cap.current, cap.total, weight] : [];

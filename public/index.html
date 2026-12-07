@@ -394,6 +394,8 @@
     .limit-label { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 13px; }
     .limit-name { color: var(--text-soft); }
     .limit-value { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
+    /* 无限额度(智谱无周限额 / OpenAI Pro 无 5 小时限):∞ 字形在正文字号下偏小,放大到与数值相称 */
+    .limit-infinite { font-size: 19px; line-height: 1; color: #52c41a; align-self: center; }
     .telecom-stat-row { min-height: 47px; }
     .telecom-stat-row .limit-value { font-size: 15px; font-weight: 650; }
     .telecom-stat-hint { color: var(--text-faint); font-size: 11px; line-height: 1.4; font-variant-numeric: tabular-nums; }
@@ -958,18 +960,18 @@
   <script src="js/app/core.js?v=20261201-session-view"></script>
   <script src="js/app/theme.js?v=20261116-comparison"></script>
   <script src="js/app/glm-model.js?v=20261127-waterline"></script>
-  <script src="js/app/platform-helpers.js?v=20261201-relay-header"></script>
+  <script src="js/app/platform-helpers.js?v=20261207-relay-weight"></script>
   <script src="js/app/status.js?v=20261120-tooltip"></script>
-  <script src="js/app/relay-subscriptions.js?v=20261201-relay-header"></script>
+  <script src="js/app/relay-subscriptions.js?v=20261207-relay-weight"></script>
   <script src="js/app/relay-import.js?v=20261201-relay-header"></script>
-  <script src="js/app/cards.js?v=20261201-relay-header"></script>
+  <script src="js/app/cards.js?v=20261207-relay-weight"></script>
   <script src="js/app/detail.js"></script>
   <script src="js/app/keys.js"></script>
   <script src="js/app/accounts.js?v=20261201-relay-subscriptions"></script>
   <script src="js/app/telecom-login.js?v=20261201-session-view"></script>
   <script src="js/app/modals.js?v=20261201-session-view"></script>
   <script src="js/app/batch-ip.js?v=20261201-session-view"></script>
-  <script src="js/app/weights.js?v=20261201-session-view"></script>
+  <script src="js/app/weights.js?v=20261207-relay-weight"></script>
   <script src="js/app/capacity.js?v=20261201-relay-parity"></script>
   <script src="js/app/relay.js?v=20261120-sametime"></script>
   <script src="js/app/account-tokens.js?v=20261201-relay-parity"></script>

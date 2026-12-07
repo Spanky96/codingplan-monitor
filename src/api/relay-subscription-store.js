@@ -48,9 +48,14 @@ function createSubscriptionStore(accountsFile, baseUrl) {
             const existing = items.find(item => belongsToRelay(item) && item.id === id);
             if (!existing) return 'missing';
             if (changes.planType !== undefined && !supportsRegisteredPlan(existing)) return 'invalid_plan';
-            const next = importRecord({ ...existing, ...changes });
+            const merged = { ...existing, ...changes };
+            // weightConfig: null 表示重置回默认;undefined 表示不改动。
+            if (changes.weightConfig === null) delete merged.weightConfig;
+            const next = importRecord(merged);
             if (!next) return 'invalid_plan';
-            if (next.isPublic !== existing.isPublic || next.planType !== existing.planType) {
+            const changed = next.isPublic !== existing.isPublic || next.planType !== existing.planType
+                || JSON.stringify(next.weightConfig || null) !== JSON.stringify(existing.weightConfig || null);
+            if (changed) {
                 write(items.map(item => item === existing ? next : item));
             }
             return 'updated';

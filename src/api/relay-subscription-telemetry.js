@@ -43,7 +43,10 @@ function capacityProjection(snapshot, metadata, topAvailable) {
     if (!Number.isSafeInteger(total) || total < 0) return null;
     const measured = snapshot?.concurrency_available ?? topAvailable;
     const current = snapshot?.current_concurrency;
-    const known = Number.isSafeInteger(current) && current >= 0 && measured !== false && (current > 0 || measured === true);
+    // current_concurrency 来自中转站 Redis 槽位计数,是有测量意义的真实值;
+    // 0 也照实显示(此前只有带 concurrency_available=true 才认 0,导致显示「—」),
+    // 仅当快照显式声明未测量(false)时保留未知。
+    const known = Number.isSafeInteger(current) && current >= 0 && measured !== false;
     const enabled = typeof snapshot?.effective_schedulable === 'boolean' ? snapshot.effective_schedulable
         : metadata.status === 'active' && metadata.schedulable === true;
     return { current: known ? current : null, total, enabled };

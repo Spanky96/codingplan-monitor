@@ -25,10 +25,11 @@ module.exports = function(app) {
     registerUsage(app);
     // 凭证导出默认关闭:CredENTIALS_EXPORT=1 才注册(测试与功能开关依赖此行为)
     if (config.credentialsExportEnabled) registerCredentials(app);
-    registerWeights(app);
+    // 中转站订阅先注册:其返回值是导入订阅的权重提供函数,交给 /api/weights 合并
+    var subscriptionWeights = require('./routes/relay-subscriptions')(app);
+    registerWeights(app, subscriptionWeights);
     require('./routes/scheduler')(app);
     registerRelay(app);
-    require('./routes/relay-subscriptions')(app);
     registerKeys(app);
     registerIpWhitelistBatch(app);
     registerTelecomLogin(app);

@@ -41,7 +41,8 @@ app.use((req, _res, next) => {
     });
     next();
 });
-require(${JSON.stringify(require.resolve('../src/api/routes/relay-subscriptions'))})(app);
+const provider = require(${JSON.stringify(require.resolve('../src/api/routes/relay-subscriptions'))})(app);
+if (process.env.TEST_WEIGHTS === '1') require(${JSON.stringify(require.resolve('../src/api/routes/weights'))})(app, provider);
 require(${JSON.stringify(require.resolve('../src/api/routes/features'))})(app);
 const server = app.listen(0, '${LOOPBACK}', () => process.send(server.address().port));
 process.on('message', next => {
@@ -64,12 +65,13 @@ async function directory(t) {
     return dir;
 }
 
-async function appFor(t, dir, accountsUrl, { legacyUrl = accountsUrl, enabled = '1', token = TOKEN, key = SCOPED_KEY } = {}) {
+async function appFor(t, dir, accountsUrl, { legacyUrl = accountsUrl, enabled = '1', token = TOKEN, key = SCOPED_KEY, weights = false } = {}) {
     const child = spawn(process.execPath, ['-e', BOOTSTRAP], {
         cwd: dir,
         env: {
             NODE_ENV: 'test', NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE, DOTENV_CONFIG_QUIET: 'true',
             ADMIN_PASSWORD: ADMIN, PRIVACY_MODE: 'full', ACCOUNTS_FILE: join(dir, 'accounts.json'),
+            USAGE_CACHE_FILE: join(dir, 'usage-cache.json'), SCHEDULER_STATE_FILE: join(dir, 'scheduler.json'), TEST_WEIGHTS: weights ? '1' : '',
             SUB2API_BASE_URL: legacyUrl, SUB2API_ACCOUNTS_BASE_URL: accountsUrl, SUB2API_ADMIN_API_KEY: key,
             SUB2API_ACCOUNTS_TELEMETRY: enabled, SUB2API_ACCOUNTS_SNAPSHOT_TOKEN: token, RELAY_SNAPSHOT_TOKEN: LEGACY_TOKEN,
         },
@@ -259,6 +261,105 @@ test('registered OpenAI plan badges are local, validated and admin-only', { time
     assert.deepEqual(json(await app.request(USAGE, { admin: false })).items, []);
 });
 
+// 5 小时 0% / 7 天按参数:周期刚开始(理论 0%)时评分退回纯用量分桶,40% → 4 分
+const MODERATE = percent => ({ five_hour: { utilization: 0, resets_at: NEXT_WEEK }, seven_day: { utilization: percent, resets_at: NEXT_WEEK } });
+
+test('admin dashboard rows carry a configurable weight, saved by opaque key without upstream calls', { timeout: TIMEOUT }, async t => {
+    const relay = await relayFor(t, accountsHandler({
+        detail: id => account(id),
+        batch: ids => Object.fromEntries(ids.map(id => [id, id === 802 ? quota(0) : MODERATE(40)])),
+    }));
+    const app = await appFor(t, await directory(t), relay.url);
+    const [moderate, exhausted] = await warmUsage(app, [801, 802]);
+    const row = async (key, options) => json(await app.request(USAGE, options)).items.find(item => item.key === key);
+    const save = (key, body, options = {}) => app.request(`${ROUTE}/weight/${key}`, { method: 'PUT', body, ...options });
+    const before = relay.calls().length;
+    let item = await row(moderate.key);
+    for (const field of ['weight', 'weightBase', 'weightExhausted', 'weightConfig']) assert.ok(Object.hasOwn(item, field), field);
+    assert.deepEqual([item.weight, item.weightBase, item.weightExhausted], [4, 4, false]);
+    assert.deepEqual(item.weightConfig, { defaultWeight: 1, strategy: 'B', value: 1 });
+    assert.deepEqual(json(await save(moderate.key, { weightConfig: { strategy: 'A', value: 2.5 } })), { success: true });
+    item = await row(moderate.key);
+    assert.deepEqual([item.weight, item.weightConfig], [2.5, { defaultWeight: 1, strategy: 'A', value: 2.5 }]);
+    assert.deepEqual(json(await app.request(ROUTE)).items.find(({ id }) => id === 801).weightConfig, { defaultWeight: 1, strategy: 'A', value: 2.5 });
+    // 耗尽账号权重恒为 0,不被策略 A 复活
+    assert.deepEqual(json(await save(exhausted.key, { weightConfig: { strategy: 'A', value: 9 } })), { success: true });
+    item = await row(exhausted.key);
+    assert.deepEqual([item.weight, item.weightExhausted], [0, true]);
+    json(await save(moderate.key, { weightConfig: { strategy: 'A', value: 2.5 } }, { admin: false }), 401);
+    for (const body of [{}, { weightConfig: 'A' }, { weightConfig: null, isPublic: false }, { defaultWeight: 3 }]) json(await save(moderate.key, body), 400);
+    json(await save(`${moderate.key}junk`, { weightConfig: null }), 400);
+    json(await save('relay-00000000-0000-0000-0000-000000000000', { weightConfig: null }), 404);
+    assert.deepEqual((await row(moderate.key)).weightConfig, { defaultWeight: 1, strategy: 'A', value: 2.5 });
+    // null = 重置回默认权重
+    assert.deepEqual(json(await save(moderate.key, { weightConfig: null })), { success: true });
+    item = await row(moderate.key);
+    assert.deepEqual([item.weight, item.weightConfig], [4, { defaultWeight: 1, strategy: 'B', value: 1 }]);
+    assert.deepEqual(json(await app.request(ROUTE)).items.map(({ id, weightConfig }) => [id, weightConfig]).sort(),
+        [[801, undefined], [802, { defaultWeight: 1, strategy: 'A', value: 9 }]]);
+    const [guest] = json(await app.request(USAGE, { admin: false })).items;
+    assert.equal(guest.key, moderate.key);
+    for (const field of ['weight', 'weightBase', 'weightExhausted', 'weightConfig']) assert.equal(Object.hasOwn(guest, field), false, field);
+    assert.equal(relay.calls().length, before, 'weight edits and cached reads never touch the relay');
+});
+
+test('a registered OpenAI Pro plan has no five-hour window and reads as unlimited for admins and guests', { timeout: TIMEOUT }, async t => {
+    const relay = await relayFor(t, accountsHandler({ detail: id => account(id),
+        batch: ids => Object.fromEntries(ids.map(id => [id, id === 801 ? MODERATE(40) : quota(0)])) }));
+    const app = await appFor(t, await directory(t), relay.url);
+    const [pro, plus] = await warmUsage(app, [801, 802]);
+    const adminRow = async key => json(await app.request(USAGE)).items.find(item => item.key === key);
+    assert.equal((await adminRow(pro.key)).windows[0].usedPercent, 0);
+    assert.deepEqual(json(await app.request(`${ROUTE}/801`, { method: 'PATCH', body: { planType: 'prolite' } })), { success: true });
+    const [proRow, plusRow] = [await adminRow(pro.key), await adminRow(plus.key)];
+    assert.deepEqual(proRow.windows[0], { key: 'five_hour', unlimited: true });
+    assert.equal(proRow.windows.filter(window => window.key === 'five_hour').length, 1);
+    assert.equal(proRow.windows[1].key, 'seven_day');
+    // 无限窗口不参与评分:仅按 7 天 40% → 4
+    assert.equal(proRow.weight, 4);
+    assert.equal(plusRow.windows[0].usedPercent, 0);
+    const [guestPro] = json(await app.request(USAGE, { admin: false })).items;
+    assert.equal(guestPro.key, pro.key);
+    assert.deepEqual(guestPro.windows[0], { key: 'five_hour', unlimited: true });
+    assert.equal(guestPro.planType, undefined);
+});
+
+test('the seven-day window carries today’s increment from an in-memory baseline', { timeout: TIMEOUT }, async t => {
+    let weekly = 30, reset = new Date(NOW + 3 * 86_400_000).toISOString();
+    const relay = await relayFor(t, accountsHandler({ detail: id => account(id), batch: ids => Object.fromEntries(ids.map(id => [id,
+        { five_hour: { utilization: 0, resets_at: NEXT_WEEK }, seven_day: { utilization: weekly, resets_at: reset } }])) }));
+    const app = await appFor(t, await directory(t), relay.url);
+    const [item] = await warmUsage(app, [801]);
+    const today = async () => json(await app.request(USAGE)).items.find(row => row.key === item.key)
+        .windows.find(window => window.key === 'seven_day').today;
+    // 窗口 4 天前开始:首次观测即今日基线(sample)
+    assert.deepEqual(await today(), { from: 30, to: 30, since: NOW, source: 'sample' });
+    weekly = 45;
+    assert.deepEqual(await today(), { from: 30, to: 30, since: NOW, source: 'sample' }, 'a cached read keeps the baseline');
+    await app.setTime(NOW + 61_000);
+    assert.deepEqual(await today(), { from: 30, to: 45, since: NOW, source: 'sample' });
+    // 新周期在今日开始:今日增量从 0 计
+    weekly = 5;
+    reset = new Date(NOW + 61_000 + 7 * 86_400_000 - 600_000).toISOString();
+    await app.setTime(NOW + 122_000);
+    assert.deepEqual(await today(), { from: 0, to: 5, since: NOW + 61_000 - 600_000, source: 'reset' });
+    // 跨天:按新一天的首个观测重建基线
+    weekly = 12;
+    await app.setTime(NOW + 86_400_000);
+    const rollover = await today();
+    assert.deepEqual([rollover.from, rollover.to, rollover.since, rollover.source], [12, 12, NOW + 86_400_000, 'sample']);
+});
+
+test('telemetry reports an unflagged measured zero as zero and only an explicit opt-out as unknown', { timeout: TIMEOUT }, async t => {
+    const relay = await relayFor(t, accountsHandler({ detail: id => account(id), snapshot: snapshots({
+        weights: () => [weight(801), weight(802, { concurrency_available: false }), weight(803, { current_concurrency: 2 })],
+    }) }));
+    const app = await appFor(t, await directory(t), relay.url);
+    const items = await warmUsage(app, [801, 802, 803]);
+    const byKey = telemetryByKey(await app.request(TELEMETRY));
+    assert.deepEqual(items.map(({ key }) => byKey.get(key).capacity.current), [0, null, 2]);
+});
+
 function deferred() {
     let resolve;
     const promise = new Promise(done => { resolve = done; });
@@ -440,7 +541,8 @@ test('telemetry joins exact scoped IDs from the accounts base and projects only 
         weights: () => [weight(801, { weight: 99 })], tokens: () => [tokenRow(801, 'wrong-relay', 99)],
     }) }));
     const known = weight(801, { concurrency_available: true, priority: 99 });
-    const unknown = weight(802, { weight: 0, effective_schedulable: false });
+    // 显式声明未测量 → 保留未知;中转站实测的 0(无标记)则照实上报(见下一个用例)
+    const unknown = weight(802, { weight: 0, effective_schedulable: false, concurrency_available: false });
     const relay = await relayFor(t, accountsHandler({ prefix, detail: id => account(id, { priority: id === 801 ? 7 : 2 }), snapshot: snapshots({
         prefix, weights: () => [weight(899), unknown, known],
         tokens: () => [tokenRow(899, 'unselected'), tokenRow(802, 'idle-model', 0), tokenRow(801), tokenRow(801, 'other-model', 8)],
@@ -577,4 +679,66 @@ test('switching the accounts base cannot use old opaque keys or attribute a coll
     assert.notEqual(second.key, first.key);
     assert.deepEqual([...byKey.keys()], [second.key]);
     assert.equal(originalRelay.calls().length, originalCallCount);
+});
+
+// ============ /api/weights 中的导入订阅权重 ============
+const WEIGHTS = '/api/weights';
+const until = async (condition, message) => {
+    for (let i = 0; i < 300 && !condition(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(condition(), message);
+};
+
+test('weight export needs an observed window; failed reads stay silent and stale readings refresh on their own', { timeout: TIMEOUT }, async t => {
+    let failing = true, weekly = 40;
+    const relay = await relayFor(t, accountsHandler({ detail: id => account(id), batch: ids => failing ? null
+        : Object.fromEntries(ids.map(id => [id, { five_hour: { utilization: 0, resets_at: NEXT_WEEK }, seven_day: { utilization: weekly, resets_at: NEXT_WEEK } }])) }));
+    const app = await appFor(t, await directory(t), relay.url, { weights: true });
+    await add(app, 801);
+    const exported = async () => json(await app.request(`${WEIGHTS}?password=${ADMIN}`))['Duplicate fixture'];
+    const reads = () => onlyUsageReads(relay).length;
+    // 冷缓存:本次不导出,只在后台发起读取;不带密码的请求不触发任何读取
+    assert.equal(await exported(), undefined);
+    assert.deepEqual(json(await app.request(WEIGHTS, { admin: false })), {});
+    await until(() => reads() === 1, 'the password poll starts one background read');
+    // 该次读取失败(中转站 5xx):没有观测到窗口就不下结论,不能按默认权重把账号放回调度
+    assert.equal(await exported(), undefined);
+    await app.setTime(NOW + 5_000);
+    assert.equal(await exported(), undefined);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(reads(), 1, 'no retry inside the failure cooldown');
+    // 冷却结束、中转站恢复:轮询在后台重试,下一次导出真实权重(7 天 40% → 4)
+    failing = false;
+    await app.setTime(NOW + 61_000);
+    assert.equal(await exported(), undefined);
+    await until(() => reads() === 2, 'the poll retries after the cooldown');
+    assert.equal(await exported(), 4);
+    assert.equal(reads(), 2, 'a fresh reading is served without relay reads');
+    // 没人打开面板:读数到期后由权重轮询在后台刷新,用量上涨会反映到导出的权重上
+    weekly = 80;
+    await app.setTime(NOW + 122_000);
+    assert.equal(await exported(), 4, 'the response still uses the reading it already has');
+    await until(() => reads() === 3, 'a stale reading is refreshed in the background');
+    assert.equal(await exported(), 2);
+    // 读数存在但窗口全部过期:导出默认权重,让被清零的账号在重置后恢复
+    await app.setTime(NOW + 604_800_000 + 1);
+    assert.equal(await exported(), 1);
+});
+
+test('same-named subscriptions are exported once, and only while their weights agree', { timeout: TIMEOUT }, async t => {
+    let second = 115;
+    const relay = await relayFor(t, accountsHandler({ detail: id => account(id), batch: ids => Object.fromEntries(ids.map(id => [id,
+        { five_hour: { utilization: 0, resets_at: NEXT_WEEK }, seven_day: { utilization: id === 802 ? second : 40, resets_at: NEXT_WEEK } }])) }));
+    const app = await appFor(t, await directory(t), relay.url, { weights: true });
+    await add(app, 801);
+    await add(app, 802);
+    const exported = async () => json(await app.request(`${WEIGHTS}?password=${ADMIN}`))['Duplicate fixture'];
+    assert.equal(await exported(), undefined);
+    await until(() => onlyUsageReads(relay).length === 1, 'one batch covers both subscriptions');
+    // 同名订阅权重不一致(4 与 0):中转站只按名称匹配、无从区分,该名称不导出
+    assert.equal(await exported(), undefined);
+    second = 40;
+    await app.setTime(NOW + 61_000);
+    await exported();
+    await until(() => onlyUsageReads(relay).length === 2, 'the poll refreshes the stale readings');
+    assert.equal(await exported(), 4);
 });

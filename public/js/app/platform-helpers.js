@@ -30,9 +30,15 @@
       return '<div class="tension-row">' + label + '<span style="color:var(--text-faint)">理论 ' + theoPct.toFixed(0) + '%</span></div>';
     }
 
+    // 无限额度行(智谱无周限额 / OpenAI Pro 无 5 小时限):只显示 ∞,不画进度条。
+    // ∞ 字形在正文字号下偏小,由 .limit-infinite 放大到与数值相称
+    function renderUnlimitedRow(label) {
+      return '<div class="limit-row"><div class="limit-label"><span class="limit-name">' + label + '</span><span class="limit-value limit-infinite">∞</span></div></div>';
+    }
+
     function renderLimitRow(limit, weeklyDay) {
       if (limit._unlimited) {
-        return '<div class="limit-row"><div class="limit-label"><span class="limit-name">' + getLimitLabel(limit) + '</span><span class="limit-value" style="color:#52c41a">∞</span></div></div>';
+        return renderUnlimitedRow(getLimitLabel(limit));
       }
       var pct = limit.percentage || 0;
       var label = getLimitLabel(limit);
@@ -399,8 +405,23 @@
       var map = { VALID: '生效中', EXPIRED: '已过期', CANCELLED: '已取消' };
       return map[status] || status || '-';
     }
-    // 千问用量行：分段进度条 + 理论水位线 + tension + 重置时间（结构与智谱/火山一致）
-    function qwenRow(label, pct, resetMs, periodMs, segments) {
+    // 「今日增量」读数校验与标注(后端随窗口下发 today:MiniMax 周窗口与中转站导入订阅共用);
+    // 文案与智谱 glmWeeklyDay 同款:斜纹=今日之前累计,实色=今日起增量。
+    // from === to(今日尚未新增)仍然有效:斜纹表示「截至今日首次观测的累计」
+    function windowsContractDay(w) {
+      var t = w && w.today;
+      if (!t || !Number.isFinite(t.from) || !Number.isFinite(t.to) || !Number.isFinite(t.since)
+        || t.from < 0 || t.to > 100 || t.from > t.to) return null;
+      var time = new Date(t.since + 8 * 3600000).toISOString().slice(11, 16);
+      var label = t.source === 'reset' ? '重置后' : t.source === 'midnight' ? '今日' : time + ' 起';
+      var cells = +((t.to - t.from) / 20).toFixed(2);
+      return { from: t.from, to: t.to, label: label + ' ' + cells + ' 格',
+        tip: '今日 ' + time + ' 起 +' + cells + ' 格：' + (+t.from.toFixed(1)) + '% → ' + (+t.to.toFixed(1)) + '%。斜纹为今日之前累计。' };
+    }
+
+    // 百分比窗口行(千问 / MiniMax / 阶跃共用):分段进度条 + 理论水位线 + tension + 重置时间。
+    // 传入 today(windowsContractDay 的结果)时分段条改为「斜纹=今日之前 + 实色与扫光=今日起」
+    function qwenRow(label, pct, resetMs, periodMs, segments, today) {
       pct = Math.max(0, Math.min(100, pct || 0));
       var pctRound = pct.toFixed(1).replace(/\.0$/, '');
       var value = '已用 ' + pctRound + '%';
@@ -412,34 +433,24 @@
       }
       var html = '<div class="limit-row"><div class="limit-label"><span class="limit-name">' + label + '</span><span class="limit-value">' + value + '</span></div>';
       if (segments && segments > 0) {
-        var segPct = 100 / segments;
-        var segHtml = '';
-        for (var i = 0; i < segments; i++) {
-          var segStart = i * segPct, segEnd = (i + 1) * segPct, fillW = 0;
-          if (pct >= segEnd) fillW = 100;
-          else if (pct > segStart) fillW = ((pct - segStart) / segPct) * 100;
-          segHtml += '<div class="seg"><div class="seg-fill ' + getColorClass(pct) + '" style="width:' + fillW + '%"></div></div>';
-        }
-        html += '<div class="limit-bar-wrap"><div class="limit-bar-seg">' + segHtml + '</div>';
+        html += renderSegmentedUsageBar(pct, segments, { theoPct: theoPct, today: today, charge: !!today });
       } else {
         html += '<div class="limit-bar-wrap"><div class="limit-bar"><div class="limit-fill ' + getColorClass(pct) + '" style="width:' + pct + '%"></div></div>';
+        if (theoPct >= 0) html += '<div class="theo-marker" style="left:' + theoPct + '%"></div>';
+        html += '</div>';
       }
-      if (theoPct >= 0) html += '<div class="theo-marker" style="left:' + theoPct + '%"></div>';
-      html += '</div>';
-      if (theoPct >= 0) {
-        var ti = tensionInfo(pct, theoPct);
-        html += '<div class="tension-row"><span style="color:' + ti.color + ';font-weight:500">' + ti.text + '</span><span style="color:var(--text-faint)">理论 ' + theoPct.toFixed(0) + '%</span></div>';
-      }
+      if (theoPct >= 0) html += renderUsageTension(pct, theoPct);
       if (resetTxt) html += '<div style="font-size:11px;color:var(--text-faint);margin-top:2px">' + resetTxt + '</div>';
-      html += '</div>';
-      return html;
+      return html + '</div>';
     }
 
-    // MiniMax 用量窗口行:后端归一化为 usage.windows = [{label, usedPct 或 used+quota, resetMs, periodMs, segments?}]
-    // 百分比窗口复用 qwenRow;计数窗口(如视频赠送 0/3)按 quota 等分(每段=1 次),颜色按整体用量百分比
+    // MiniMax 用量窗口行:后端归一化为 usage.windows = [{label, usedPct 或 used+quota, resetMs, periodMs, segments?, today?}]
+    // 百分比窗口复用 qwenRow;周窗口带 today 时画出今日斜纹。
+    // 计数窗口(如视频赠送 0/3)按 quota 等分(每段=1 次),颜色按整体用量百分比
     function minimaxWindowRow(w) {
       if (typeof w.usedPct === 'number') {
-        return qwenRow(w.label, w.usedPct, w.resetMs, w.periodMs, w.segments || 0);
+        var segments = w.segments || 0;
+        return qwenRow(w.label, w.usedPct, w.resetMs, w.periodMs, segments, segments > 0 ? windowsContractDay(w) : null);
       }
       var used = w.used || 0, quota = w.quota || 0;
       var pct = quota > 0 ? Math.min(100, (used / quota) * 100) : 0;

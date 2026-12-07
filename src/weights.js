@@ -384,6 +384,39 @@ function zenmuxWindows(data) {
     return minimaxWindows(data);
 }
 
+// 中转站导入订阅(平台 openai/anthropic/gemini 等):reading.windows 与本地契约不同,
+// 为 { key, usedPercent(0~100), resetsAt(ISO), expired?, unlimited? }。评分口径与本地一致:
+// 全部额度窗口按重置时刻倒推理论进度(theoPctFromEnd)后取瓶颈;unlimited(如 OpenAI Pro
+// 无 5 小时限)与 expired(观测已过期)窗口不参与。
+var RELAY_WINDOW_PERIODS = Object.freeze({
+    five_hour: FIVE_HOURS_MS, seven_day: SEVEN_DAYS_MS, seven_day_sonnet: SEVEN_DAYS_MS,
+    seven_day_fable: SEVEN_DAYS_MS, thirty_day: THIRTY_DAYS_MS,
+    gemini_shared_daily: ONE_DAY_MS, gemini_pro_daily: ONE_DAY_MS, gemini_flash_daily: ONE_DAY_MS,
+    gemini_shared_minute: 60000, gemini_pro_minute: 60000, gemini_flash_minute: 60000
+});
+
+function relaySubscriptionWindows(reading) {
+    var windows = (reading && Array.isArray(reading.windows)) ? reading.windows : [];
+    var ws = [];
+    for (var i = 0; i < windows.length; i++) {
+        var w = windows[i];
+        if (!w || w.unlimited || w.expired) continue;
+        var periodsMs = RELAY_WINDOW_PERIODS[w.key];
+        var pct = typeof w.usedPercent === 'number' && w.usedPercent >= 0 ? Math.min(100, w.usedPercent) : null;
+        if (pct === null) continue;
+        var theo = (periodsMs && typeof w.resetsAt === 'string') ? theoPctFromEnd(w.resetsAt, periodsMs) : -1;
+        ws.push(makeWindow(w.key, pct, theo));
+    }
+    return ws;
+}
+
+// 中转站导入订阅评分:与 scoreAccount 相同的聚合规则(瓶颈窗口/耗尽清零);无有效窗口 → null(走默认权重)
+function scoreRelaySubscription(reading) {
+    var agg = aggregate(relaySubscriptionWindows(reading));
+    if (!agg) return null;
+    return buildResult('relay', agg);
+}
+
 // ============ 多窗口取瓶颈 ============
 
 // 任一窗口耗尽 → 整体 0;否则取所有有效窗口 score 的 min(最紧张=瓶颈);无有效窗口 → null
@@ -572,6 +605,8 @@ module.exports = {
     codingPressure: codingPressure,
     telecomTimeMultiplier: telecomTimeMultiplier,
     bucketScore: bucketScore,
+    relaySubscriptionWindows: relaySubscriptionWindows,
+    scoreRelaySubscription: scoreRelaySubscription,
     getWeightConfig: getWeightConfig,
     applyStrategy: applyStrategy,
     finalWeight: finalWeight,

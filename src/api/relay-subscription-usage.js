@@ -1,11 +1,14 @@
 'use strict';
 
 const { quotaWindows } = require('./relay-subscription-data');
+const { beijingMidnight } = require('../lib/util');
 const { PAGE_SIZE, REQUEST_TIMEOUT_MS } = require('./relay-subscription-client');
 const CACHE_TTL_MS = 60_000;
 const MAX_SPLIT_RETRIES = 16;
 const REFRESH_COOLDOWN_MS = 10_000;
 const UNTIMED_WINDOW_MAX_AGE_MS = 15 * 60_000;
+const SEVEN_DAY_MS = 7 * 86_400_000;
+const DAY_MS = 86_400_000;
 
 function unavailable(reason) {
     return { state: 'unavailable', reason, windows: [], fetchedAt: null };
@@ -41,6 +44,33 @@ function mergeReading(next, previous, now) {
     if (!windows.length) return next;
     if (next.state === 'ok') return { ...next, windows };
     return { ...previous, windows, state: 'stale', reason: next.reason };
+}
+
+// 7 天窗口的「今日增量」基线,口径与智谱 weekly-usage 相同:斜纹=今日之前累计,
+// 实色=今日起增量。仅在内存记录(重启后按首次观测重播 sample 基线)。
+function nextDayBaseline(previous, reading, now) {
+    const day = beijingMidnight(now);
+    const current = (reading.windows || []).find(window => window.key === 'seven_day'
+        && Number.isFinite(window.usedPercent) && window.usedPercent >= 0 && typeof window.resetsAt === 'string');
+    const reset = current ? Date.parse(current.resetsAt) : NaN;
+    if (!Number.isFinite(reset)) return null;
+    const used = Math.min(100, current.usedPercent);
+    const old = previous && previous.day === day ? previous : null;
+    if (old && now < old.at) return previous;
+    const sameWindow = old && Math.abs(old.reset - reset) < 60_000;
+    const start = reset - SEVEN_DAY_MS;
+    if (old && sameWindow && used >= old.used) return { ...old, day, at: now, used };
+    if (start >= day && start <= now && !(sameWindow && used < old?.used)) {
+        return { day, at: now, reset, used, from: 0, since: start, source: 'reset' };
+    }
+    const midnight = now - day < 5 * 60_000;
+    return { day, at: now, reset, used, from: used, since: now, source: midnight ? 'midnight' : 'sample' };
+}
+
+function attachDayReading(reading, baseline) {
+    if (!baseline || !reading?.windows?.some(window => window.key === 'seven_day')) return reading;
+    const today = { from: baseline.from, to: Math.min(100, baseline.used), since: baseline.since, source: baseline.source };
+    return { ...reading, windows: reading.windows.map(window => window.key === 'seven_day' ? { ...window, today } : window) };
 }
 
 function projectReading(reading, now) {
@@ -98,20 +128,26 @@ function createSubscriptionUsage(client) {
 
     function start(rows, manual) {
         const request = queryChunk(rows);
-        rows.forEach((row, i) => {
+        const promises = rows.map((row, i) => {
             const promise = request.then(results => {
                 const next = results[i];
                 const now = Date.now();
-                const reading = mergeReading(next, cache.get(row.key)?.reading, now);
+                const entry = cache.get(row.key);
+                const reading = mergeReading(next, entry?.reading, now);
+                const baseline = nextDayBaseline(entry?.baselines?.seven_day, reading, now);
+                const baselines = { ...(entry?.baselines || {}), ...(baseline && { seven_day: baseline }) };
+                const withToday = attachDayReading(reading, baseline);
                 // A removal during the request must not repopulate the cache.
                 if (pending.get(row.key) === promise) {
-                    cache.set(row.key, { reading, checkedAt: now, forced: manual, failed: next.state !== 'ok' });
+                    cache.set(row.key, { reading: withToday, checkedAt: now, forced: manual, failed: next.state !== 'ok', baselines });
                     pending.delete(row.key);
                 }
-                return reading;
+                return withToday;
             });
             pending.set(row.key, promise);
+            return promise;
         });
+        return promises;
     }
 
     async function get(rows, force = false, { manual = false } = {}) {
@@ -125,12 +161,33 @@ function createSubscriptionUsage(client) {
         return new Map(results);
     }
 
+    // 纯读最近已知(不发任何上游请求):供 /api/weights 订阅权重导出。
+    function peek(rows) {
+        const now = Date.now();
+        return new Map(rows.map(row => {
+            const entry = cache.get(row.key);
+            return [row.key, entry ? projectReading(entry.reading, now) : null];
+        }));
+    }
+
+    // 供 /api/weights 轮询(中转站同步权重)调用:读数按常规节奏在后台补新,不阻塞响应。
+    // 与面板共用同一被动批量接口(force:false),沿用 shouldRead 的 60 秒 TTL、冷却与并发去重——
+    // 没人打开面板时读数才不会冻结(冻结的用量对着持续推进的理论水位评分会失真),
+    // 重启后耗尽账号的 0 也能在窗口重置后恢复。
+    function refresh(rows) {
+        const now = Date.now();
+        const missing = rows.filter(row => !pending.has(row.key) && shouldRead(cache.get(row.key), now, false));
+        for (let i = 0; i < missing.length; i += PAGE_SIZE) {
+            start(missing.slice(i, i + PAGE_SIZE), false).forEach(promise => promise.catch(() => {}));
+        }
+    }
+
     function remove(key) {
         pending.delete(key);
         cache.delete(key);
     }
 
-    return { get, remove };
+    return { get, peek, refresh, remove };
 }
 
 module.exports = { createSubscriptionUsage };

@@ -53,8 +53,22 @@ function setCache(index, result, glmAccount) {
     usageCache[index] = { result: result, time: Date.now() };
     persistUsageCache();
 }
+// MiniMax 周窗口「今日增量」基线(斜纹),与智谱 weeklyDay 同口径。由抓取器在写缓存前调用并
+// 返回它的结果:这样直接返回的抓取结果(单卡刷新 /api/usage/:index)与缓存里的结果都带 today。
+// 返回新对象,不改动入参。
+function withMinimaxDay(result, account) {
+    if (!account || !result || !result.success || (result.platform || account.platform) !== 'minimax'
+        || !result.data || !result.data.usage) return result;
+    const records = usageCache.minimaxDayBaselines || (usageCache.minimaxDayBaselines = {});
+    const weekly = require('./weekly-usage');
+    const observed = weekly.observeWindowsDayUsage(records, account, result);
+    return observed ? weekly.withWindowToday(result, observed.week, observed.today) : result;
+}
 function clearCache() {
-    usageCache = usageCache.weeklyBaselines ? { weeklyBaselines: usageCache.weeklyBaselines } : {}; expireCache = {};
+    // 基线记录(今日增量斜纹)跨缓存重建保留,否则清缓存会让「今日之前」失去分界
+    usageCache = (usageCache.weeklyBaselines || usageCache.minimaxDayBaselines)
+        ? { weeklyBaselines: usageCache.weeklyBaselines, minimaxDayBaselines: usageCache.minimaxDayBaselines } : {};
+    expireCache = {};
     usageInflight = {};
     try { fs.writeFileSync(CACHE_FILE, JSON.stringify(usageCache)); } catch (e) { /* 忽略 */ }
 }
@@ -174,6 +188,7 @@ module.exports = {
     getCached: getCached,
     getCachedLastKnown: getCachedLastKnown,
     setCache: setCache,
+    withMinimaxDay: withMinimaxDay,
     clearCache: clearCache,
     clearCacheIndex: clearCacheIndex,
     ensureUsageFetch: ensureUsageFetch,

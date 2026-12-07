@@ -1,4 +1,4 @@
-// 权重接口(为中转站提供 token 分配权重,纯读缓存 + 默认兜底;绝不触发上游刷新)
+// 权重接口(为中转站提供 token 分配权重,纯读缓存 + 默认兜底;绝不触发各平台官方接口刷新)
 // + 权重配置读写(管理员)。
 var express = require('express');
 var jsonParser = express.json();
@@ -13,7 +13,26 @@ var glmModelPolicy = require('../../scheduler/glm-model-policy');
 
 var PASSWORD = config.adminPassword;
 
-module.exports = function(app) {
+// 导入订阅权重的增量合并(与卡片胶囊同一公式):中转站按账号名前缀匹配后同步到对应上游账号。
+// 它只是本地账号之外的增量,任何异常(如关联文件损坏)都不能拖垮本地账号的权重同步。
+// 与本地账号同名时本地优先;同名订阅的权重不一致时该名称不导出(中转站只按名称匹配,无从区分)。
+function mergeSubscriptionWeights(result, subscriptionWeightEntries) {
+    try {
+        // 提供函数必须在 try 内调用:关联文件损坏等异常在调用时才抛出
+        var byName = new Map();
+        subscriptionWeightEntries().forEach(function(entry) {
+            if (!entry || typeof entry.name !== 'string' || !entry.name || !Number.isFinite(entry.weight)) return;
+            var conflicting = byName.has(entry.name) && byName.get(entry.name) !== entry.weight;
+            byName.set(entry.name, conflicting ? null : entry.weight);
+        });
+        byName.forEach(function(weight, name) {
+            if (weight !== null && !Object.hasOwn(result, name)) result[name] = weight;
+        });
+    } catch (err) { /* 订阅权重不可用时保留本地账号结果 */ }
+}
+
+module.exports = function(app, subscriptionWeightEntries) {
+    var relaySubscriptionWeights = typeof subscriptionWeightEntries === 'function' ? subscriptionWeightEntries : function() { return []; };
     app.get('/api/weights', function(req, res) {
         try {
             // 中转站等下游按账号名轮询本接口属常态（可不带密码），仅当带了错误密码才计入防爆破。
@@ -74,6 +93,9 @@ module.exports = function(app) {
                         cachedAt: cached ? cached.cachedAt : null
                     });
                 }
+            }
+            if (authenticated && config.relaySubscriptionUsageEnabled) {
+                mergeSubscriptionWeights(result, relaySubscriptionWeights);
             }
             if (authenticated && req.query.schedule === '1') {
                 var state = require('../../scheduler/store').read();

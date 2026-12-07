@@ -2,9 +2,10 @@
 
 const express = require('express');
 const config = require('../../config');
+const weights = require('../../weights');
 const { checkAuth, isAuthed } = require('../auth');
 const privacy = require('../privacy');
-const { isId, isSubscriptionKey, registeredPlanLabel, OPENAI_PLAN_LABELS } = require('../relay-subscription-data');
+const { isId, isSubscriptionKey, registeredPlanLabel, OPENAI_PLAN_LABELS, hasUnlimitedFiveHour, weightConfigRecord } = require('../relay-subscription-data');
 const { createSubscriptionStore } = require('../relay-subscription-store');
 const { createRelaySubscriptionClient, RelayRequestError, PAGE_SIZE } = require('../relay-subscription-client');
 const { createSubscriptionUsage } = require('../relay-subscription-usage');
@@ -24,16 +25,34 @@ function subscriptionId(raw) {
     return /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
 }
 
-function adminRecord({ id, name, platform, type, isPublic, planType }) {
-    return { id, name, platform, type, isPublic, ...(planType && { planType }) };
+function adminRecord({ id, name, platform, type, isPublic, planType, weightConfig }) {
+    return { id, name, platform, type, isPublic, ...(planType && { planType }), ...(weightConfig && { weightConfig }) };
 }
 
 function settingsPatch(body) {
-    if (!body || !Object.keys(body).length || Object.keys(body).some(key => key !== 'planType' && key !== 'isPublic')) return null;
-    const { isPublic, planType } = body;
+    if (!body || !Object.keys(body).length || Object.keys(body).some(key => key !== 'planType' && key !== 'isPublic' && key !== 'weightConfig')) return null;
+    const { isPublic, planType, weightConfig } = body;
     if (isPublic !== undefined && typeof isPublic !== 'boolean') return null;
     if (planType !== undefined && planType !== null && !registeredPlanLabel(planType)) return null;
-    return body;
+    if (weightConfig !== undefined && weightConfig !== null && !weightConfigRecord(weightConfig)) return null;
+    // weightConfig 归一化后落盘(null=重置回默认权重)
+    return { ...body, ...(weightConfig !== undefined && { weightConfig: weightConfig === null ? null : weightConfigRecord(weightConfig) }) };
+}
+
+// 已登记 Pro 套餐的 OpenAI 账号没有 5 小时窗口:替换为 unlimited 标记(前端画 ∞)。
+function withPlanWindows(row, windows) {
+    if (!hasUnlimitedFiveHour(row)) return windows || [];
+    return [{ key: 'five_hour', unlimited: true }, ...(windows || []).filter(window => window.key !== 'five_hour')];
+}
+
+// 管理员视图:按导入订阅自身的窗口评分(与 /api/weights 同一公式)给出可配置权重。
+function subscriptionWeight(row, windows) {
+    const cfg = weightConfigRecord(row.weightConfig) || weights.DEFAULT_WEIGHT_CONFIG;
+    const score = weights.scoreRelaySubscription({ windows });
+    const base = score ? score.weight : null;
+    // 耗尽账号权重恒为 0,不受策略 A/D 复活(与本地账号一致)
+    return { weight: score && score.exhausted ? 0 : weights.finalWeight(base, cfg), weightBase: base,
+        weightExhausted: score ? score.exhausted : false, weightConfig: cfg };
 }
 
 function dashboardRecords(rows, readings, { admin, masked }) {
@@ -43,10 +62,13 @@ function dashboardRecords(rows, readings, { admin, masked }) {
         aliases.set(row.platform, count);
         const label = privacy.platformLabel(row.platform, row.platform);
         const planLabel = admin ? registeredPlanLabel(row.planType) : undefined;
+        const reading = readings.get(row.key) || {};
+        const windows = withPlanWindows(row, reading.windows);
         return {
             key: row.key, source: 'relay', name: masked ? label + count : row.name,
-            platform: row.platform, type: row.type, ...readings.get(row.key),
-            ...(admin ? { isPublic: row.isPublic } : {}), ...(masked ? { privacyMasked: true } : {}),
+            platform: row.platform, type: row.type, ...reading, windows,
+            ...(admin ? { isPublic: row.isPublic, ...subscriptionWeight(row, windows) } : {}),
+            ...(masked ? { privacyMasked: true } : {}),
             ...(planLabel && { planLabel })
         };
     });
@@ -128,6 +150,21 @@ function registerManager(app, store, client, usage) {
         usage.remove(key);
         res.json({ success: true });
     }));
+
+    // 卡片权重胶囊按不透明 key 保存权重配置(看板项不暴露中转站账号 ID)。
+    app.put(SUBSCRIPTIONS_ROUTE + '/weight/:key', adminMiddleware, enableImport, parseBody, responseHandler((req, res) => {
+        const key = req.params.key;
+        const body = req.body;
+        const changes = settingsPatch({ weightConfig: body && body.weightConfig });
+        const fields = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
+        if (!isSubscriptionKey(key) || fields.length !== 1 || fields[0] !== 'weightConfig' || !changes) {
+            return res.status(400).json({ error: '权重配置无效' });
+        }
+        const row = store.list().find(link => link.key === key);
+        if (!row) return res.status(404).json({ error: '未找到监控关联' });
+        store.update(row.id, { weightConfig: changes.weightConfig });
+        res.json({ success: true });
+    }));
 }
 
 function registerMonitoring(app, store, usage) {
@@ -167,6 +204,29 @@ function registerTelemetry(app, store, client) {
     }));
 }
 
+// 注册后的监控句柄(store + 用量缓存),以返回值交给 /api/weights,避免模块级可变状态。
+let monitor = null;
+
+// 导入订阅的权重条目:{name, weight}(管理员口径,含私有项)。
+// 只从已有读数导出,不等待任何上游请求;中转站 WeightSyncService 按名称前缀匹配后作用于对应账号。
+// 只导出确实观测到额度窗口的读数:读数为空(尚未读成功、读取失败、无权限)时不下结论,
+// 中转站沿用上次同步的权重——否则一次瞬时失败就会把耗尽(0)的账号按默认权重放回调度。
+// 窗口全部过期的读数仍导出(默认权重),让被清零的账号在重置后能恢复。
+function subscriptionWeightEntries() {
+    if (!monitor) return [];
+    const rows = monitor.store.list();
+    const readings = monitor.usage.peek(rows);
+    // 读数到期的订阅在后台补新,下一次轮询生效;本次响应仍用现有读数
+    monitor.usage.refresh(rows);
+    return dashboardRecords(rows.filter(row => observed(readings.get(row.key))), readings, { admin: true, masked: false })
+        .filter(row => Number.isFinite(row.weight))
+        .map(row => ({ name: row.name, weight: row.weight }));
+}
+
+function observed(reading) {
+    return !!reading && Array.isArray(reading.windows) && reading.windows.length > 0;
+}
+
 module.exports = function registerRelaySubscriptions(app) {
     if (!config.relayEnabled) return;
     const store = createSubscriptionStore(config.accountsFile, config.sub2apiAccountsUrl);
@@ -177,4 +237,6 @@ module.exports = function registerRelaySubscriptions(app) {
     if (!config.relaySubscriptionUsageEnabled) return;
     registerMonitoring(app, store, usage);
     if (config.relaySubscriptionTelemetryOptIn) registerTelemetry(app, store, client);
+    monitor = { store, usage };
+    return subscriptionWeightEntries;
 };
