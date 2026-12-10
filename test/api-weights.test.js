@@ -91,3 +91,20 @@ test('weights API includes computed Telecom weight and detail', function() {
     assert.equal(detail.peak, true);
     assert.equal(detail.base, 12);
 });
+
+test('only the authenticated scheduling feed includes GLM rules and flags', () => {
+    const handler = captureRoutes()['get /api/weights'][0];
+    const read = query => {
+        let result;
+        handler({ query, headers: {}, ip: '127.0.0.1' }, { set() {}, json(body) { result = body; } });
+        return result;
+    };
+    const feed = read({ password: 'test-password', schedule: '1' });
+    assert.deepEqual({ ...feed.glm_flash }, { 'Coding A': true });
+    assert.deepEqual({ ...feed.glm_flash_rules }, {
+        'Coding A': { mode: 'auto', reason: 'usage_unavailable', flash_lead: 5, stale_after_seconds: 600 }
+    });
+    for (const query of [{ schedule: '1' }, { password: 'test-password' }]) {
+        assert.equal(read(query).glm_flash_rules, undefined);
+    }
+});

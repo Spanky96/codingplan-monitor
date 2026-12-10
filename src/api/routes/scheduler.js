@@ -35,6 +35,17 @@ module.exports = function(app) {
             res.json(service.status());
         } catch (e) { res.status(400).json({ error: e.message }); }
     });
+    app.put('/api/scheduler/glm-models/channel', checkAuth, express.json(), function(req, res) {
+        try {
+            store.update(s => {
+                modelPolicy.updateChannelPolicy(s, readAccounts(), req.body);
+                if (!s.controllerId) s.controllerId = require('crypto').randomUUID();
+            });
+            store.event('glm-model', 'sub2api 已修改模型策略：' + req.body.subscription + ' · 渠道 ' + req.body.channel_id);
+            // The relay initiates a fresh pull after this acknowledgment.
+            res.json({ saved: true });
+        } catch (e) { res.status(400).json({ error: e.message }); }
+    });
     app.put('/api/scheduler', express.json(), checkAuth, async function(req, res) {
         try {
             let config = store.validate(req.body, readAccounts(), store.read().config);

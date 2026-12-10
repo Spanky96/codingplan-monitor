@@ -104,7 +104,7 @@ module.exports = function(app, subscriptionWeightEntries) {
                 // for its old relay prefix until the administrator removes the policy.
                 Object.keys(controls).forEach(function(name) { result[name] = Math.round((controls[name].weight + controls[name].fallback_weight) * 10) / 10; });
                 res.json({ version: 2, controller_id: state.controllerId || '', weights: result, controls: controls,
-                    glm_flash: glmModelPolicy.targets(state, accounts, getCachedLastKnown, generatedAt),
+                    ...glmModelPolicy.mappingDecisions(state, accounts, getCachedLastKnown, generatedAt),
                     recoveries: state.verifiedResets || {}, generated_at: new Date(generatedAt).toISOString() });
             } else if (wantDetail) {
                 res.json({ weights: result, detail: detail, generatedAt: generatedAt, cacheTtlMs: CACHE_TTL });

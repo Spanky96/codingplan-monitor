@@ -43,6 +43,35 @@ test('the console saves per-subscription mappings, legacy drafts and rejects bro
     assert.deepEqual(legacy.glmModelPolicy, { accounts: { Plan: 'flash' }, flashLead: 5 });
     const original = await request('scheduler/glm-models', 'PUT', { accounts: { Plan: 'original' } });
     assert.deepEqual(original.glmModelPolicy, { accounts: { Plan: 'original' }, flashLead: 5 });
+    const change = fields => request('scheduler/glm-models/channel', 'PUT', { subscription: 'Plan', channel_id: 17, ...fields });
+    await change({ mode: 'flash', excluded_group_ids: [9, 4, 4] });
+    await change({ channel_id: 18, excluded_group_ids: [6] });
+    let state = store.read();
+    assert.equal(state.glmModelPolicy.accounts.Plan, 'flash');
+    assert.deepEqual(state.glmFlashExclusions, {
+        17: { subscription: 'Plan', group_ids: [4, 9] }, 18: { subscription: 'Plan', group_ids: [6] }
+    });
+    // A save from the monitor and a delta from a second relay tab preserve each other's fields.
+    await request('scheduler/glm-models', 'PUT', { accounts: { Plan: 'original' }, flashLead: -7 });
+    await change({ excluded_group_ids: [] });
+    await change({ mode: 'auto' });
+    state = store.read();
+    assert.deepEqual(state.glmModelPolicy, { accounts: {}, flashLead: -7 });
+    assert.deepEqual(state.glmFlashExclusions, { 18: { subscription: 'Plan', group_ids: [6] } });
+    const decisions = require('../src/scheduler/glm-model-policy').mappingDecisions(state, [{ name: 'Plan' }], () => null, Date.now());
+    assert.deepEqual(decisions.glm_flash_exclusions, state.glmFlashExclusions);
+    assert.equal(decisions.glm_flash_edit_version, 1);
+    for (const [password, fields, status] of [
+        ['', { mode: 'flash' }, 401], [process.env.ADMIN_PASSWORD, { mode: 'invalid' }, 400],
+        [process.env.ADMIN_PASSWORD, { excluded_group_ids: [0] }, 400], [process.env.ADMIN_PASSWORD, { subscription: 'Spare', mode: 'auto' }, 400]
+    ]) {
+        const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/scheduler/glm-models/channel', {
+            method: 'PUT', headers: { 'X-Auth-Password': password, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ subscription: 'Plan', channel_id: 17, ...fields })
+        });
+        assert.equal(response.status, status);
+        assert.deepEqual(store.read(), state);
+    }
     for (const body of [{ accounts: { Plan: 'x' } }, { accounts: 'no' }, null, { accounts: {}, flashLead: 51 }, { accounts: {}, flashLead: 'abc' }]) {
         const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/scheduler/glm-models', {
             method: 'PUT', headers: { 'X-Auth-Password': process.env.ADMIN_PASSWORD, 'Content-Type': 'application/json' },

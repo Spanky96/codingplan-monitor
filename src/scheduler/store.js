@@ -38,6 +38,12 @@ function pruneRemoved(accounts) {
     // Both policy shapes prune; the legacy one survives until the next save.
     const policy = state.glmModelPolicy;
     let pruned = 0;
+    for (const [id, entry] of Object.entries(state.glmFlashExclusions || {})) {
+        if (!live.has(entry.subscription)) {
+            delete state.glmFlashExclusions[id];
+            pruned++;
+        }
+    }
     if (policy && policy.accounts && typeof policy.accounts === 'object') {
         Object.keys(policy.accounts).forEach(name => {
             if (!live.has(name)) { delete policy.accounts[name]; pruned++; }

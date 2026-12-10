@@ -54,25 +54,61 @@ function burning(state, name, now) {
 }
 
 function automatic(state, account, index, getUsage, now, flashLead) {
+    if (burning(state, account.name, now)) return { flash: false, reason: 'fast_burn' };
     const u = getUsage(index);
     // Permit the original mapping only on a trustworthy sample from this account.
-    if (!u || !u.success || u.name !== account.name || !(u.cachedAt <= now && now - u.cachedAt <= state.config.staleAfterSeconds * 1000)) return true;
+    if (!u || !u.success || u.name !== account.name || !(u.cachedAt <= now && now - u.cachedAt <= state.config.staleAfterSeconds * 1000))
+        return { flash: true, reason: 'usage_unavailable' };
     const week = windowsOf(u).find(w => w.type === 'week');
     const lead = weeklyLead(week, now);
-    return lead == null || lead >= flashLead || week.used >= 100;
+    if (lead == null) return { flash: true, reason: 'usage_unavailable' };
+    if (week.used >= 100) return { flash: true, reason: 'weekly_exhausted' };
+    if (lead >= flashLead) return { flash: true, reason: 'threshold_met' };
+    return { flash: false, reason: 'below_threshold' };
+}
+
+function mappingDecisions(state, accounts, getUsage, now) {
+    const settings = normalize(state.glmModelPolicy, accounts, state.config);
+    const targets = Object.create(null), rules = Object.create(null);
+    accounts.forEach((a, i) => {
+        if (!eligible(a, state.config)) return;
+        const mode = settings.accounts[a.name];
+        if (mode === 'auto') {
+            const { flash, reason } = automatic(state, a, i, getUsage, now, settings.flashLead);
+            targets[a.name] = flash;
+            rules[a.name] = { mode, reason, flash_lead: settings.flashLead, stale_after_seconds: state.config.staleAfterSeconds };
+        } else {
+            targets[a.name] = mode === 'flash';
+            rules[a.name] = { mode };
+        }
+    });
+    const exclusions = Object.fromEntries(Object.entries(state.glmFlashExclusions || {})
+        .filter(([, entry]) => Object.hasOwn(rules, entry.subscription)));
+    return { glm_flash: targets, glm_flash_rules: rules, glm_flash_edit_version: 1, glm_flash_exclusions: exclusions };
+}
+
+// A relay edits one subscription mode and/or one channel's group exceptions.
+// Keep exceptions independent of full-policy saves by existing monitor consoles.
+function updateChannelPolicy(state, accounts, change) {
+    const { subscription, channel_id: channelID, mode, excluded_group_ids: groups } = change || {};
+    const settings = normalize(state.glmModelPolicy, accounts, state.config);
+    if (typeof subscription !== 'string' || !Object.hasOwn(settings.accounts, subscription)) throw new Error('未找到匹配的智谱订阅');
+    if (!Number.isSafeInteger(channelID) || channelID < 1 || (mode === undefined && groups === undefined))
+        throw new Error('缺少有效的渠道或策略变更');
+    if (mode !== undefined && !CHOICES.includes(mode)) throw new Error('无效的模型策略模式');
+    if (groups !== undefined && (!Array.isArray(groups) || groups.some(id => !Number.isSafeInteger(id) || id <= 0)))
+        throw new Error('排除分组必须为有效的分组 ID');
+    if (mode !== undefined) settings.accounts[subscription] = mode;
+    state.glmModelPolicy = validate(settings, accounts, state.config);
+    if (groups !== undefined) {
+        const entries = state.glmFlashExclusions || (state.glmFlashExclusions = {});
+        if (groups.length) entries[channelID] = { subscription, group_ids: [...new Set(groups)].sort((a, b) => a - b) };
+        else delete entries[channelID];
+    }
 }
 
 function targets(state, accounts, getUsage, now) {
-    const settings = normalize(state.glmModelPolicy, accounts, state.config);
-    const result = Object.create(null);
-    accounts.forEach((a, i) => {
-        if (!eligible(a, state.config)) return;
-        const choice = settings.accounts[a.name] || 'auto';
-        result[a.name] = choice === 'flash' ||
-            (choice === 'auto' && !burning(state, a.name, now) &&
-                automatic(state, a, i, getUsage, now, settings.flashLead));
-    });
-    return result;
+    return mappingDecisions(state, accounts, getUsage, now).glm_flash;
 }
 
 // Accounts that still judge by quota need fresh readings even when the
@@ -109,4 +145,4 @@ function validate(settings, accounts, config) {
     return { accounts: result, flashLead };
 }
 
-module.exports = { original, eligible, normalize, validate, targets, autoNames, LEAD_MIN, LEAD_MAX };
+module.exports = { original, eligible, normalize, validate, targets, mappingDecisions, updateChannelPolicy, autoNames, LEAD_MIN, LEAD_MAX };

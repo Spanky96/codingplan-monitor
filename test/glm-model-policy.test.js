@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { targets, validate, normalize, autoNames, LEAD_MIN, LEAD_MAX } = require('../src/scheduler/glm-model-policy');
+const { targets, mappingDecisions, validate, normalize, autoNames, LEAD_MIN, LEAD_MAX } = require('../src/scheduler/glm-model-policy');
 const now = Date.parse('2026-11-23T08:00:00+08:00'); // Monday at the start of a work week
 const accounts = [{name: 'managed'}, {name: 'unmanaged'}, {name: 'paid'}, {name: 'other', platform: 'minimax'}];
 const config = { enabled: true, staleAfterSeconds: 600, accounts: [{name:'managed',role:'primary'},{name:'paid',role:'paid'}] };
@@ -15,6 +15,28 @@ function decisions(policy, used, changes = {}, overrides = {}) {
         data:{limits:[{type:'TOKENS_LIMIT',unit:6,percentage:used,nextResetTime:now + 7*86400000}]}, ...overrides
     }), now) };
 }
+test('synced rule describes the same decision as the routing flag', () => {
+    const policy = { accounts: { unmanaged: 'original' }, flashLead: -2.5 };
+    const input = { ...state, glmModelPolicy: policy };
+    const sample = used => ({ name: 'managed', success: true, cachedAt: now, data: { limits: [
+        { unit: 6, percentage: used, nextResetTime: now + 7 * 86400000 }
+    ] } });
+    for (const [reading, flash, reason] of [[sample(0), true, 'threshold_met'], [sample(100), true, 'weekly_exhausted'],
+        [null, true, 'usage_unavailable']]) {
+        const result = mappingDecisions(input, accounts, () => reading, now);
+        assert.deepEqual({ ...result.glm_flash }, { managed: flash, unmanaged: false });
+        assert.deepEqual({ ...result.glm_flash_rules }, {
+            managed: { mode: 'auto', reason, flash_lead: -2.5, stale_after_seconds: 600 },
+            unmanaged: { mode: 'original' }
+        });
+    }
+    policy.flashLead = 0.5;
+    assert.equal(mappingDecisions(input, accounts, () => sample(0), now).glm_flash_rules.managed.reason, 'below_threshold');
+    input.plan = { generatedAt: now, rows: [{ name: 'managed', role: 'primary', modeSource: 'manual', effectiveMode: 'burst' }] };
+    const burning = mappingDecisions(input, accounts, () => null, now);
+    assert.equal(burning.glm_flash.managed, false);
+    assert.equal(burning.glm_flash_rules.managed.reason, 'fast_burn');
+});
 test('every subscription judges automatically until the console pins a mapping', () => {
     assert.deepEqual(decisions(undefined, 22), {managed:true,unmanaged:true});
     assert.deepEqual(decisions(perAccount({managed:'flash'}), 0), {managed:true,unmanaged:false});
