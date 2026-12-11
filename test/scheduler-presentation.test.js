@@ -27,14 +27,14 @@ test('fallback summary distinguishes permission, standby, active and stale obser
     c.schedulerState.config.allowPaid=false;assert.equal(c.schedulerFallbackStatus('paid').label,'未允许');
     c.schedulerState.appliedFallback.paid=true;assert.equal(c.schedulerFallbackStatus('paid').label,'已启用');
     c.schedulerState.observedAt=Date.now()-91000;assert.match(c.schedulerFallbackStatus('paid').label,/待确认/);
-    assert.match(c.schedulerSummaryHTML(),/重置卡总数/);assert.match(c.schedulerSummaryHTML(),/周卡 2 · 5h 卡 1/);
+    assert.match(c.schedulerSummaryHTML(),/重置卡总数/);assert.match(c.schedulerSummaryHTML(),/周卡\/完全重置 2 · 5h 卡 1/);
 });
 test('reset card total shows today\'s confirmed usage as remaining(used)',()=>{
     const c=context();
     assert.match(c.schedulerSummaryHTML(),/<strong>3<\/strong>/);
     c.schedulerState.resetCards.usedToday={total:1,week:1,fiveHour:0};
     assert.match(c.schedulerSummaryHTML(),/<strong>3\(1\)<\/strong>/);
-    assert.match(c.schedulerSummaryHTML(),/今日已用 1（周卡 1 · 5h 卡 0）/);
+    assert.match(c.schedulerSummaryHTML(),/今日已用 1（周卡\/完全重置 1 · 5h 卡 0）/);
     c.schedulerState.resetCards.checkedAccounts=0;
     assert.match(c.schedulerSummaryHTML(),/<strong>—<\/strong>/);
 });

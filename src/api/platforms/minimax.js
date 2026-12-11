@@ -1,6 +1,7 @@
 // ============ MiniMax Token Plan 账号（platform.minimaxi.com）============
-var { httpsGet } = require('../../lib/http');
-var { setCache, withMinimaxDay } = require('../cache');
+var { httpsGet, httpsRequest } = require('../../lib/http');
+var { readAccounts, writeAccounts } = require('../accounts');
+var { setCache, patchCachedResult, withMinimaxDay } = require('../cache');
 var { pad2 } = require('../../lib/util');
 
 // ============ MiniMax Token Plan 账号（platform.minimaxi.com）============
@@ -190,6 +191,95 @@ async function fetchMiniMaxModelUsage(account, period) {
     return chart;
 }
 
+// ============ MiniMax 重置卡(完全重置)============
+// 官方控制台「额度重置」弹窗使用同一组接口(2026-12-11 从 prod-console-cn 前端 bundle 与生产响应核对):
+//   GET  /backend/account/reset_card/list?page=&size= → { cards, total, base_resp }
+//   POST /backend/account/reset_card/use {source_type, out_biz_no} → { outcome, base_resp }
+// 卡片为「完全重置」:恢复文本 5h 限额 + 周限额(及视频当日赠送),语义等同智谱周卡(重开两个窗口)。
+
+function minimaxResetCardsUrl() {
+    return 'https://www.minimaxi.com/backend/account/reset_card/list?page=1&size=50';
+}
+
+function minimaxResetCardUseUrl() {
+    return 'https://www.minimaxi.com/backend/account/reset_card/use';
+}
+
+// 毫秒时间戳 → 北京墙钟字符串(与智谱 expireTime 同格式,scheduler/planner.timestamp 按 +08:00 解析)
+function formatMinimaxCardExpiry(ms) {
+    var d = new Date(Number(ms) + 8 * 3600000);
+    return d.getUTCFullYear() + '-' + pad2(String(d.getUTCMonth() + 1)) + '-' + pad2(String(d.getUTCDate()))
+        + ' ' + pad2(String(d.getUTCHours())) + ':' + pad2(String(d.getUTCMinutes())) + ':' + pad2(String(d.getUTCSeconds()));
+}
+
+// 解析重置卡列表 → 面板/调度共用的本地卡片形状(与 parseGlmResetCards 同构):
+// type 固定 'week'(完全重置=重开 5h+周);recordId 取 card_id;source_type/out_biz_no 是 use 接口必传字段。
+// 官方列表可能含已过期条目(前端仅置灰),这里先按 expire_time 过期剔除;响应异常返回 null。
+function parseMinimaxResetCards(json, now) {
+    if (!json || !json.base_resp || json.base_resp.status_code !== 0 || !Array.isArray(json.cards)) return null;
+    var at = Number.isFinite(now) ? now : Date.now();
+    return json.cards.filter(function(c) {
+        return c && c.source_type && c.out_biz_no && Number.isFinite(Number(c.expire_time)) && Number(c.expire_time) > at;
+    }).map(function(c) {
+        return {
+            type: 'week',
+            recordId: Number(c.card_id),
+            expireTime: formatMinimaxCardExpiry(c.expire_time),
+            sourceType: c.source_type,
+            outBizNo: c.out_biz_no,
+            note: c.extra || null,
+            platform: 'minimax'
+        };
+    });
+}
+
+// 拉取最新重置卡列表(只读,不扣卡);Cookie 失效或响应异常抛错
+async function fetchMiniMaxResetCards(account) {
+    var json = await httpsGet(minimaxResetCardsUrl(), minimaxHeaders(account), { timeoutMs: 15000 });
+    var cards = parseMinimaxResetCards(json);
+    if (cards == null) throw new Error('获取 MiniMax 重置卡失败（Cookie 可能已失效）');
+    return cards;
+}
+
+// 把最新重置卡列表落到 accounts.json 与内存用量缓存(与 persistGlmResetCards 同构)
+function persistMinimaxResetCards(i, cards) {
+    var accounts = readAccounts();
+    if (!accounts[i]) return null;
+    accounts[i].resetCards = { count: cards.length, cards: cards, checkedAt: Date.now() };
+    writeAccounts(accounts);
+    patchCachedResult(i, { resetCards: cards.length ? accounts[i].resetCards : undefined });
+    return accounts[i].resetCards;
+}
+
+// 使用一张完全重置卡。官方以 out_biz_no 幂等:重复提交同卡返回 REPLAYED 而非二次扣卡。
+// 返回 { outcome, base_resp? };HTTP 错误与非 0 status_code 抛错(message 含官方 status_msg)。
+// outcome 语义(官方前端同款):SUCCESS 成功 / REPLAYED 该卡已用过(视为已生效)/
+// EXPIRED、NOT_FOUND 卡已不可用 / LOCK_BUSY 处理中 / RETRYABLE_FAIL 或其他 结果不确定
+async function useMiniMaxResetCard(account, card) {
+    if (!card || !card.sourceType || !card.outBizNo) throw new Error('卡片缺少 source_type/out_biz_no，无法使用');
+    var json = await httpsRequest('POST', minimaxResetCardUseUrl(), minimaxHeaders(account), {
+        source_type: card.sourceType, out_biz_no: card.outBizNo
+    }, { timeoutMs: 20000 });
+    var status = json && json.base_resp ? json.base_resp.status_code : -1;
+    if (status !== 0) {
+        throw new Error('MiniMax 未确认用卡成功：' + ((json && json.base_resp && json.base_resp.status_msg) || ('status ' + status)));
+    }
+    if (typeof json.outcome !== 'string' || !json.outcome) throw new Error('MiniMax 用卡响应缺少 outcome，结果待核对');
+    return { outcome: json.outcome };
+}
+
+// outcome → 面板/调度统一判定:used(已生效)/ rejected(卡不可用)/ busy(处理中,本轮未执行)/
+// retry(官方明确未完成,可稍后重试)/ uncertain(结果不确定,禁止自动重试,等待用量恢复确认)
+function classifyMinimaxResetOutcome(outcome) {
+    if (outcome === 'SUCCESS' || outcome === 'REPLAYED') return 'used';
+    if (outcome === 'EXPIRED' || outcome === 'NOT_FOUND') return 'rejected';
+    if (outcome === 'LOCK_BUSY') return 'busy';
+    if (outcome === 'RETRYABLE_FAIL') return 'retry';
+    return 'uncertain';
+}
+
+
+
 // MiniMax 抓取:并行调套餐消息盒子 + 用量接口(remains_percent) + 官方订阅接口(charge/combo)。
 // 用量契约: data.usage.windows = [{ label, usedPct 或 used+quota, resetMs, periodMs, segments?, today? }]
 // (today = 周窗口今日增量基线,由 withMinimaxDay 在写缓存前补上)
@@ -218,6 +308,7 @@ async function fetchMiniMaxUsage(account, index) {
             phone: account.phone,
             notes: account.notes,
             isPublic: account.isPublic,
+            resetCards: account.resetCards || undefined,
             data: {
                 usage: usageWindows != null ? { windows: usageWindows } : null,
                 subscription: subscription
@@ -237,6 +328,7 @@ async function fetchMiniMaxUsage(account, index) {
             phone: account.phone,
             notes: account.notes,
             isPublic: account.isPublic,
+            resetCards: account.resetCards || undefined,
             error: err.message,
             success: false
         };
@@ -252,5 +344,12 @@ module.exports = {
     parseMinimaxUsage: parseMinimaxUsage,
     parseMinimaxModelUsage: parseMinimaxModelUsage,
     fetchMiniMaxUsage: fetchMiniMaxUsage,
-    fetchMiniMaxModelUsage: fetchMiniMaxModelUsage
+    fetchMiniMaxModelUsage: fetchMiniMaxModelUsage,
+    minimaxResetCardsUrl: minimaxResetCardsUrl,
+    minimaxResetCardUseUrl: minimaxResetCardUseUrl,
+    parseMinimaxResetCards: parseMinimaxResetCards,
+    fetchMiniMaxResetCards: fetchMiniMaxResetCards,
+    persistMinimaxResetCards: persistMinimaxResetCards,
+    useMiniMaxResetCard: useMiniMaxResetCard,
+    classifyMinimaxResetOutcome: classifyMinimaxResetOutcome,
 };

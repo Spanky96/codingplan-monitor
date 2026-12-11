@@ -103,7 +103,11 @@ function validate(input, accounts, previous = defaults) {
         }
         return { name: p.name, role, mode, ...(p.channelModes == null ? {} : { channelModes }), maxConcurrency: concurrencyCeiling({ ...p, role }), quotaScale: scale,
             replenishAt: replenishAt ? new Date(replenishAt).toISOString() : null,
-            autoReset: role === 'primary' && !matches[0].teamEdition && p.autoReset !== false,
+            // Card permission defaults on for every account the scheduler may let
+            // spend one: GLM/MiniMax personal primaries and MiniMax standard
+            // subscriptions (MiniMax never holds the primary role).
+            autoReset: ((role === 'primary' && !matches[0].teamEdition) ||
+                (role === 'standard' && (matches[0].platform || 'glm') === 'minimax')) && p.autoReset !== false,
             unmetered: role === 'paid' && p.unmetered === true, paused: p.paused === true };
     });
     const removedLast = !list.length && (input.accounts.length > 0 ||

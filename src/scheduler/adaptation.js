@@ -31,8 +31,15 @@ function concurrencyCeiling(policy) {
     return Math.max(1, Math.min(policy.maxConcurrency || 1, policy.role === 'primary' ? 4 : 64));
 }
 function resetAllowed(policy, account) {
-    return !!(policy && account && policy.autoReset && !policy.paused && policy.role === 'primary' &&
-        policy.mode !== 'slow' && (account.platform || 'glm') === 'glm' && !account.teamEdition);
+    if (!policy || !account || !policy.autoReset || policy.paused || policy.mode === 'slow') return false;
+    const platform = account.platform || 'glm';
+    if (platform === 'minimax') {
+        // MiniMax joins scheduling as a standard subscription account; its
+        // full-reset cards are the only quota-recovery lever, so authorized
+        // standard accounts may spend them (primary is GLM-only by design).
+        return policy.role === 'standard' || policy.role === 'primary';
+    }
+    return policy.role === 'primary' && !account.teamEdition;
 }
 // Couple windows only when the provider supplies totals in the same CREDIT unit.
 // Percentages and request token counts alone do not establish a conversion ratio.

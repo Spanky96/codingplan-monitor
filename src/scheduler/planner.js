@@ -39,6 +39,10 @@ function windowsOf(usage) {
     return (((usage.data.usage || {}).windows) || []).filter(w => w && !w.weightExcluded).map(w => ({
         type: w.periodMs <= 5 * HOUR ? 'fiveHour' : 'week',
         used: typeof w.usedPct === 'number' ? w.usedPct : (w.quota > 0 ? 100 * w.used / w.quota : NaN),
+        // Official percentage readouts can sit just below 100 while the quota is
+        // already refused; mirror the dashboard's 99.9 threshold so a MiniMax
+        // window still counts as depleted and may release a reset card.
+        depleted: typeof w.usedPct === 'number' ? w.usedPct >= 99.9 : (w.quota > 0 ? w.used >= w.quota : false),
         resetAt: timestamp(w.resetMs), hours: w.periodMs / HOUR
     }));
 }
@@ -46,6 +50,12 @@ function validCards(account, now) {
     return ((account.resetCards || {}).cards || []).filter(c =>
         c.recordId && ['week', 'fiveHour'].includes(c.type) && timestamp(c.expireTime) > now
     ).map(c => ({ ...c, expiresAt: timestamp(c.expireTime) })).sort((a, b) => a.expiresAt - b.expiresAt);
+}
+// MiniMax full-reset cards share the week-card semantics but reopen every window.
+function cardLabel(card) {
+    if (!card) return '重置卡';
+    if (card.platform === 'minimax') return '完全重置卡';
+    return card.type === 'week' ? '周卡' : '5 小时卡';
 }
 
 function plan({ config, accounts, usage, telemetry = {}, previous = {}, previousSummary = {}, pendingResets = {}, load, now }) {
@@ -134,7 +144,17 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
             // glm9's 5h window restarted with its weekly card, four hours early),
             // so restore the week first and only fall back to a short card.
             const target = exhausted.find(w => w.type === 'week') || exhausted[0];
-            const card = target.depleted ? cards.find(c => c.type === target.type) : null;
+            let card = target.depleted ? cards.find(c => c.type === target.type) : null;
+            // MiniMax only issues full-reset cards (week semantics). When just the
+            // 5h window is gone, waiting for its natural recovery is the frugal
+            // choice — unless the card cannot survive that wait, in which case
+            // spending it early still buys the pool a fresh short window. GLM
+            // keeps its stricter rule: a weekly card is never a stand-in for a
+            // missing 5h card. The shared hold rules below (imminent natural
+            // reset, idle demand) still apply before anything is submitted.
+            if (!card && target.type === 'fiveHour' && target.depleted) {
+                card = cards.find(c => c.type === 'week' && c.platform === 'minimax' && c.expiresAt - now < 24 * HOUR) || null;
+            }
             if (card) {
                 reset = { type: card.type, recordId: card.recordId, expireTime: card.expireTime };
             }
@@ -283,6 +303,12 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
         const resetAt = card.type === 'week' ? r.weeklyResetAt : r.shortResetAt;
         const hours = (resetAt - now) / HOUR;
         const expiresSoon = timestamp(card.expireTime) - now < 6 * HOUR;
+        // Pool demand is measured on the primary fleet. A standard MiniMax holder
+        // may be scheduled without any GLM primary in the pool, so its own live
+        // traffic also proves there is demand worth a card (GLM rows never reach
+        // here without a primary role, so this changes nothing for them).
+        const live = telemetry[r.name] || {};
+        const selfDemand = live.current > 0 || now - (live.demandAt || 0) < 15 * 60000;
         // An exhausted 5h window is no reason to hold a weekly card: it reopens both.
         let hold = '';
         if (!Number.isFinite(hours) || hours <= 0) hold = '缺少可信的自然重置时间，先核对额度';
@@ -290,11 +316,11 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
         else if (card.type === 'fiveHour' && hours <= config.resetMinRemainingMinutes / 60) hold = '5 小时窗口临近自然恢复，保留短周期卡';
         else if (p.replenishAt && timestamp(p.replenishAt) > now && timestamp(p.replenishAt) - now < (card.type === 'week' ? 24 : 1) * HOUR) hold = '已安排近期充值或补充额度，等待到账';
         else if (card.type === 'fiveHour' && (r.quotaLink ? r.quotaLink.weeklyRemainingInShortPct < 25 : r.weeklyUsed != null && r.weeklyUsed > 85)) hold = '周额度剩余不足，短周期卡的可用收益有限';
-        else if ((p.mode || 'auto') === 'auto' && !recentDemand) hold = '近期无主力请求，等待需求后再用卡';
+        else if ((p.mode || 'auto') === 'auto' && !recentDemand && !selfDemand) hold = '近期无主力请求，等待需求后再用卡';
         r.resetDecision = { decision: hold ? 'hold' : 'use', type: card.type, stock: stock[card.type],
             naturalResetHours: Number.isFinite(hours) ? Math.round(hours * 10) / 10 : null,
             pressure, expiresSoon, benefit: Math.max(0, Math.min(hours, 168)) * (expiresSoon ? 2 : 1) };
-        r.reasons = [hold ? '暂不用卡：' + hold : '已授权且额度已用尽，自动使用最早到期的' + (card.type === 'week' ? '周卡' : '5 小时卡')];
+        r.reasons = [hold ? '暂不用卡：' + hold : '已授权且额度已用尽，自动使用最早到期的' + cardLabel(card)];
         if (hold) r.reset = null;
     });
     return { generatedAt: now, rows, summary: {

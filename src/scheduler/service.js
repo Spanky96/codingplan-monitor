@@ -25,6 +25,9 @@ async function sampleForecast() {
     forecast.observe(accounts, accounts.map((_, i) => cache.getCachedLastKnown(i)), store.read().config, snapshot, Date.now());
 }
 function supportsCardInventory(account, config) {
+    // MiniMax full-reset cards ride the same inventory loop; the GLM model
+    // policy below only ever matches GLM accounts.
+    if ((account.platform || 'glm') === 'minimax') return true;
     return !account.teamEdition && glmModels.eligible(account, config);
 }
 function matchKey(names, name) {

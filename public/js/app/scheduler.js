@@ -97,12 +97,12 @@ function schedulerSummaryHTML(showPeak) {
   var paid = schedulerFallbackStatus('paid'), dilution = schedulerFallbackStatus('dilution');
   var cards = schedulerState.resetCards;
   var inventoryKnown = cards && cards.checkedAccounts > 0;
-  var cardTip = inventoryKnown ? '周卡 ' + cards.week + ' · 5h 卡 ' + cards.fiveHour + '；已记录 ' + cards.checkedAccounts + '/' + cards.accounts + ' 账号（有效期内，含未授权使用）' : '尚未读取卡库存';
+  var cardTip = inventoryKnown ? '周卡/完全重置 ' + cards.week + ' · 5h 卡 ' + cards.fiveHour + '；已记录 ' + cards.checkedAccounts + '/' + cards.accounts + ' 账号（有效期内，含未授权使用）' : '尚未读取卡库存';
   if (inventoryKnown && cards.oldestCheckedAt) cardTip += '；最早采样 ' + new Date(cards.oldestCheckedAt).toLocaleString('zh-CN');
   // 「4(1)」= 还剩 4 张，今日经本监控用掉 1 张；在官方控制台直接用掉的卡只会让剩余数变小。
   var usedToday = cards && cards.usedToday || { total: 0, week: 0, fiveHour: 0 };
   var usedSuffix = inventoryKnown && usedToday.total > 0 ? '(' + usedToday.total + ')' : '';
-  if (usedSuffix) cardTip += '；今日已用 ' + usedToday.total + '（周卡 ' + usedToday.week + ' · 5h 卡 ' + usedToday.fiveHour + '）';
+  if (usedSuffix) cardTip += '；今日已用 ' + usedToday.total + '（周卡/完全重置 ' + usedToday.week + ' · 5h 卡 ' + usedToday.fiveHour + '）';
   var synced = schedulerState.lastPush && schedulerState.lastPush.synced && Date.now() - schedulerState.lastPush.at < 90000;
   var label = !c.enabled ? '尚未启动' : !fresh ? '等待计划更新' : !synced ? '等待中转站确认' : '正在托管';
   return '<div class="schedule-heading"><span class="schedule-orbit ' + (c.enabled && fresh && synced ? 'on' : '') + '"></span><div><b>智能调度</b><small>' + label + '</small></div>'
@@ -194,9 +194,11 @@ function schedulerLocalTime(iso) {
 function schedulerPolicy(a) {
   var role = schedulerRole(a, schedulerDraft.accountTypes[a.name]);
   var selected = schedulerDraft.accounts.find(function(p) { return p.name === a.name; });
+  // 默认开卡:智谱主力 + MiniMax 订阅(standard)账号(其完全重置卡是唯一恢复手段)
+  var cardDefault = role === 'primary' || (role === 'standard' && a.platform === 'minimax');
   var p = selected ? Object.assign({}, selected) : {
     name: a.name, maxConcurrency: role === 'primary' ? 4 : Math.min(64, Math.max(2, a.capacity ? a.capacity.capacity : 4)),
-    quotaScale: 1, mode: 'auto', autoReset: role === 'primary', paused: false, unmetered: false
+    quotaScale: 1, mode: 'auto', autoReset: cardDefault, paused: false, unmetered: false
   };
   p.role = role;
   if (!p.channelModes && (a.channels || []).length) p.channelModes = schedulerDefaultChannels(a, role);
@@ -277,7 +279,7 @@ function renderSchedulerForm() {
       + '<label title="' + (p.role === 'primary' ? '智谱总并发最多 4；算法可在此上限内升降' : '同一账号所有渠道共享上限') + '">并发上限<input id="sa-cap-' + i + '" type="number" min="1" max="' + (p.role === 'primary' ? 4 : 64) + '" value="' + Math.min(p.maxConcurrency, p.role === 'primary' ? 4 : 64) + '" onchange="schedulerField(' + i + ',\'maxConcurrency\',Number(this.value))"></label>'
       + '<label title="套餐容量相对于其他账号的比例；同套餐保持 1">容量系数<input type="number" min="0.1" max="20" step="0.1" value="' + p.quotaScale + '" onchange="schedulerField(' + i + ',\'quotaScale\',Number(this.value))"></label></div>'
       + '<div class="schedule-account-options">'
-      + (a.platform === 'glm' && !a.teamEdition && p.role === 'primary' ? '<label title="勾选后禁止调度自动用卡；低速模式同样暂停用卡"><input type="checkbox" ' + (!p.autoReset ? 'checked' : '') + ' onchange="schedulerField(' + i + ',\'autoReset\',!this.checked)">不使用重置卡 <span>' + (p.mode === 'slow' ? '低速暂缓 · ' : '') + a.cards + ' 张</span></label>' : '')
+      + ((a.platform === 'glm' && !a.teamEdition && p.role === 'primary') || (a.platform === 'minimax' && p.role === 'standard') ? '<label title="勾选后禁止调度自动用卡；低速模式同样暂停用卡"><input type="checkbox" ' + (!p.autoReset ? 'checked' : '') + ' onchange="schedulerField(' + i + ',\'autoReset\',!this.checked)">不使用重置卡 <span>' + (p.mode === 'slow' ? '低速暂缓 · ' : '') + a.cards + ' 张</span></label>' : '')
       + '<label><input type="checkbox" ' + (p.paused ? 'checked' : '') + ' onchange="schedulerField(' + i + ',\'paused\',this.checked)">暂停此账号</label>'
       + (p.role === 'paid' ? '<label title="无法获取余额的占位账号需显式允许才可兜底"><input type="checkbox" ' + (p.unmetered ? 'checked' : '') + ' onchange="schedulerField(' + i + ',\'unmetered\',this.checked)">允许无余额数据的按量占位</label>' : '') + '</div>'
       + (p.role === 'dilution' ? '<p class="schedule-help">将承接模型替换的渠道设为「模型降级分流」，原生模型渠道可保留「直接调用」。分流按下方备用策略启用。</p>' : '')

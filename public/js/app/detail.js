@@ -383,6 +383,9 @@
         + (admin ? adminAutoLoginNote() : '')
         + '</div></div>';
 
+      // 重置卡(完全重置):与智谱详情同构,管理员可刷新/使用;游客只看缓存徽章
+      html += '<div id="resetCards-' + index + '">' + resetCardsSectionHTML(acc, admin, index) + '</div>';
+
       // 用量曲线:官方 usage_summary 仅支持 7/30 天口径,与智谱/千问共用图表渲染
       html += '<div class="info-section"><div class="info-section-title">用量曲线</div>'
         + '<div class="chart-controls">'
@@ -700,6 +703,9 @@
       if ((acc.platform || 'glm') === 'minimax') {
         renderMiniMaxDetail(index, acc);
         document.getElementById('modalOverlay').classList.add('active');
+        // 管理员打开详情时刷新重置卡列表(完全重置卡),卡片外徽章随之更新
+        // (showDetail 的 var admin 声明在平台分支之后,此处直接判 isAdmin)
+        if (isAdmin()) loadResetCards(index);
         loadUsageChart(index, '7d');
         return;
       }

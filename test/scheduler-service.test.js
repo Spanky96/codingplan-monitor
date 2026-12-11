@@ -91,12 +91,13 @@ test('reset inventory counts valid cards across all accounts, independent of spe
         {name:'team',platform:'glm',teamEdition:true,resetCards:{checkedAt:now,cards:[card('week',now+3600000)]}},
         {name:'other',platform:'minimax',resetCards:{checkedAt:now,cards:[card('week',now+3600000)]}}
     ]}));
-    assert.deepEqual(service.status().resetCards,{total:3,week:2,fiveHour:1,checkedAccounts:3,accounts:4,oldestCheckedAt:now-60000,
+    // MiniMax 完全重置卡(映射为 week)自接入起计入卡库存;团队版智谱仍排除。
+    assert.deepEqual(service.status().resetCards,{total:4,week:3,fiveHour:1,checkedAccounts:4,accounts:5,oldestCheckedAt:now-60000,
         usedToday:{total:2,week:1,fiveHour:1}});
     require('../src/api/platforms/glm').persistGlmResetCards(0,[]);
     const persisted=JSON.parse(fs.readFileSync(process.env.ACCOUNTS_FILE,'utf8')).accounts[0].resetCards;
     assert.equal(persisted.count,0);assert.ok(persisted.checkedAt>=now);
-    assert.equal(service.status().resetCards.total,2);
+    assert.equal(service.status().resetCards.total,3);
 });
 test.after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 

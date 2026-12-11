@@ -157,9 +157,17 @@ module.exports = function(app, options = {}) {
         } catch (err) { res.status(500).json({ error: err.message }); }
     });
 
-    // ============ 重置卡(Coding Plan 个人版,仅管理员打开详情时加载)============
+    // ============ 重置卡(智谱 Coding Plan 个人版 + MiniMax Token Plan,仅管理员打开详情时加载)============
 
     async function readResetCards(account, i) {
+        if ((account.platform || 'glm') === 'minimax') {
+            // MiniMax 完全重置卡:官方列表即权威,无 ZCode 同类发放渠道
+            const cards = await require('../platforms/minimax').fetchMiniMaxResetCards(account);
+            var latestMm = readAccounts()[i];
+            if (!latestMm || latestMm.name !== account.name) throw new Error('账号已变更，请重新打开详情');
+            require('../platforms/minimax').persistMinimaxResetCards(i, cards);
+            return { cards: cards, checkedAt: Date.now() };
+        }
         var json = await withGlmAuthRetry(account, i, function(acc) {
             return httpsGet(resetCardsUrl(), makeHeaders(acc), { timeoutMs: 15000 });
         });
@@ -177,15 +185,20 @@ module.exports = function(app, options = {}) {
         return { cards: cards, checkedAt: Date.now() };
     }
 
+    function supportsResetCards(account) {
+        var platform = account.platform || 'glm';
+        return platform === 'minimax' || (platform === 'glm' && !account.teamEdition);
+    }
+
     app.get('/api/reset-cards/:index', checkAuth, async function(req, res) {
         res.set('Cache-Control', 'no-store');
         try {
             var i = parseInt(req.params.index);
             var account = getAccount(req);
             if (!account) return res.status(404).json({ error: '未找到账号' });
-            // 仅智谱个人版账号有重置卡;团队版(teamEdition)不适用。
+            // 仅智谱个人版与 MiniMax 账号有重置卡;智谱团队版(teamEdition)不适用。
             // 不用 JWT user_type 判断:部分个人订阅账号 JWT 也标 ENTERPRISE(见 weights.js 同款说明)
-            if ((account.platform || 'glm') !== 'glm' || account.teamEdition) {
+            if (!supportsResetCards(account)) {
                 return res.json({ cards: [] });
             }
             res.json(await readResetCards(account, i));
@@ -199,7 +212,11 @@ module.exports = function(app, options = {}) {
             const i = Number(req.params.index);
             const account = Number.isInteger(i) && readAccounts()[i];
             if (!account) return res.status(404).json({ error: '未找到账号' });
-            if ((account.platform || 'glm') !== 'glm' || account.teamEdition) return res.json({ cards: [] });
+            if (!supportsResetCards(account)) return res.json({ cards: [] });
+            if ((account.platform || 'glm') === 'minimax') {
+                const result = await readResetCards(account, i);
+                return res.json({ ...result, zcode: null });
+            }
             let zcode;
             try { zcode = await zcodeReset.check(account, i); }
             catch (_) { zcode = { state: 'unavailable' }; }
@@ -220,19 +237,20 @@ module.exports = function(app, options = {}) {
         } catch (_) { res.status(502).json({ error: '重置卡更新失败，请重新打开详情或稍后重试。' }); }
     });
 
-    // 使用一张重置卡:先取最新列表校验该卡仍有效,再调官方 use 接口,成功后刷新本地缓存
+    // 使用一张重置卡:先取最新列表校验该卡仍有效,再调官方 use 接口,成功后刷新本地缓存。
+    // 智谱/MiniMax 的平台差异(resetType、source_type/out_biz_no)由 scheduler/reset-cards 分发。
     app.post('/api/reset-cards/:index/use', jsonParser, checkAuth, async function(req, res) {
         try {
             var i = parseInt(req.params.index);
             var account = getAccount(req);
             if (!account) return res.status(404).json({ error: '未找到账号' });
-            if ((account.platform || 'glm') !== 'glm' || account.teamEdition) {
+            if (!supportsResetCards(account)) {
                 return res.status(400).json({ error: '该账号不支持重置卡' });
             }
             var cardType = String((req.body && req.body.type) || '');
-            var useType = RESET_CARD_USE_TYPES[cardType];
             var recordId = parseInt(req.body && req.body.recordId, 10);
-            if (!useType || !Number.isInteger(recordId) || recordId <= 0) {
+            var typeValid = (account.platform || 'glm') === 'minimax' ? cardType === 'week' : !!RESET_CARD_USE_TYPES[cardType];
+            if (!typeValid || !Number.isInteger(recordId) || recordId <= 0) {
                 return res.status(400).json({ error: '参数不正确,需要 type 与 recordId' });
             }
             var result = await require('../../scheduler/reset-cards').use(i, cardType, recordId);

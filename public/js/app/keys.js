@@ -195,8 +195,11 @@
     }
 
     function useResetCard(btn, idx, type, recordId) {
-      var label = type === 'fiveHour' ? '5小时重置卡' : '周重置卡';
-      if (!confirm('确定使用这张' + label + '？使用后将重置对应周期的用量,且不可撤销。')) return;
+      var acc = accAt(idx);
+      var isMinimax = acc && (acc.platform || 'glm') === 'minimax';
+      var label = isMinimax ? '完全重置卡' : (type === 'fiveHour' ? '5小时重置卡' : '周重置卡');
+      var effect = isMinimax ? '使用后将同时重置 5 小时限额、周限额与视频当日赠送' : '使用后将重置对应周期的用量';
+      if (!confirm('确定使用这张' + label + '？' + effect + ',且不可撤销。')) return;
       btn.disabled = true;
       btn.textContent = '使用中...';
       fetch(API_PREFIX + '/api/reset-cards/' + idx + '/use', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ type: type, recordId: recordId }) })
@@ -209,7 +212,7 @@
           if (d.error) { alert('使用失败: ' + d.error); btn.disabled = false; btn.textContent = '使用'; return; }
           // 直接用返回的最新列表刷新区块与徽章,免二次请求
           applyResetCards(idx, d.cards, d.checkedAt);
-          alert('已使用,对应周期用量已重置');
+          alert(isMinimax ? '已使用完全重置卡,5 小时与周限额已重置' : '已使用,对应周期用量已重置');
         })
         .catch(function(err) { alert('请求失败: ' + err.message); btn.disabled = false; btn.textContent = '使用'; });
     }
