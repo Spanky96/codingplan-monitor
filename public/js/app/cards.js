@@ -254,7 +254,7 @@ function cardHeaderStatus(button, name, status) {
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
           + cardHeaderStatus(btn, acc.name, '<span class="card-status ' + mStatusCls + '"' + quotaStatusAttrs(acc) + '>' + mStatusTxt + '</span>') + '</div>'
           + '<div class="card-body">' + mBody + '</div>' + mExpHtml
-          + '<div class="card-footer"><div class="card-footer-left">' + mPlanBadge + cache + '</div>'
+          + '<div class="card-footer"><div class="card-footer-left">' + mPlanBadge + resetCardBadgeHTML(acc) + cache + '</div>'
           + '<button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
       }
 
@@ -590,7 +590,8 @@ function cardHeaderStatus(button, name, status) {
       }
       if (platform === 'minimax' || platform === 'stepfun') {
         var mSub2 = (acc.data && acc.data.subscription) || null;
-        return '<span class="level-badge">' + esc((mSub2 && mSub2.planName) || '无套餐记录') + '</span>';
+        // MiniMax 重置卡徽章与智谱同款(详情发现卡/调度巡检后 updateCard 自动带出;stepfun 无卡恒为空)
+        return '<span class="level-badge">' + esc((mSub2 && mSub2.planName) || '无套餐记录') + '</span>' + resetCardBadgeHTML(acc);
       }
       if (platform === 'zenmux') {
         var zSubBadge = (acc.data && acc.data.subscription) || null;
