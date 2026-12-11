@@ -163,9 +163,10 @@ function genAnonymousId() {
 
 function isGlmAuthError(err) {
     var msg = String((err && err.message) || err || '');
-    // 参考抢号脚本：preview 失效常见 401/405；用量接口也可能 401/403
+    // 参考抢号脚本：preview 失效常见 401/405；用量接口也可能 401/403。
+    // 「登录(状态)已过期」覆盖业务 code 401 装在 HTTP 200 信封里的失效响应
     return /\bHTTP\s+(401|403|405)\b/.test(msg)
-        || /认证失败|token.*(?:失效|过期)|未登录|登录已过期|unauthorized/i.test(msg);
+        || /认证失败|token.*(?:失效|过期)|未登录|登录.*(?:失效|过期)|unauthorized/i.test(msg);
 }
 
 function hasGlmLoginCredentials(account) {
@@ -223,20 +224,90 @@ async function withGlmAuthRetry(account, index, requestFn) {
     }
 }
 
+// ============ GLM 用量的 API Key 兜底 ============
+// 智谱开放平台提供同一份用量数据的 Key 鉴权入口(网页登录态失效时兜底):
+// GET https://open.bigmodel.cn/api/monitor/usage/quota/limit
+// 鉴权:Authorization 头直接放完整 API Key(id.secret 形态),不加 Bearer 前缀。
+// 团队版与网页接口同参(?type=2 + bigmodel-organization/bigmodel-project 头),
+// 返回 data 结构与网页接口一致(limits[]/level),前端无需区分解析。
+function glmKeyUsageUrl(account) {
+    return 'https://open.bigmodel.cn/api/monitor/usage/quota/limit' + (account.teamEdition ? '?type=2' : '');
+}
+
+function glmKeyUsageHeaders(account) {
+    var headers = {
+        'accept': 'application/json, text/plain, */*',
+        'authorization': account.usageApiKey
+    };
+    if (account.teamEdition) {
+        headers['bigmodel-organization'] = account.organization;
+        headers['bigmodel-project'] = account.project;
+    }
+    return headers;
+}
+
+async function fetchGLMUsageViaKey(account) {
+    var json = await httpsGet(glmKeyUsageUrl(account), glmKeyUsageHeaders(account), { timeoutMs: 15000 });
+    if (!json || ![0, 200].includes(json.code) || !json.data) {
+        throw new Error('Key 用量接口返回异常: ' + ((json && (json.msg || json.message)) || '无数据'));
+    }
+    return json;
+}
+
+// 用量结果的公共骨架(成功/失败/Key 兜底三路共用,保证字段一致)
+function glmUsageResultShell(account, index) {
+    var userType = decodeJwtUserType(account.authorization);
+    return {
+        index: index,
+        name: account.name,
+        platform: 'glm',
+        responsiblePerson: account.responsiblePerson,
+        phone: account.phone,
+        notes: account.notes,
+        keyCount: account.keyCount,
+        teamEdition: account.teamEdition || undefined,
+        personalEdition: userType ? userType === 'PERSONAL' : !account.teamEdition,
+        isPublic: account.isPublic,
+        risk: account.risk || undefined,
+        resetCards: account.resetCards || undefined
+    };
+}
+
 async function fetchGLMUsage(account, index) {
     try {
         var json = await withGlmAuthRetry(account, index, async function(acc) {
             var url = 'https://bigmodel.cn/api/monitor/usage/quota/limit';
             if (acc.teamEdition) url += '?type=2';
-            return httpsGet(url, makeHeaders(acc), { timeoutMs: 15000 });
+            var json = await httpsGet(url, makeHeaders(acc), { timeoutMs: 15000 });
+            // 网页接口对失效 token 返回 HTTP 200 + body {"code":401,"msg":"登录状态已过期"},
+            // 不校验业务 code 会把空数据当成功;在这里抛错才能触发自动重登与 Key 兜底。
+            // 业务 code 401/403 时消息带「认证失败」前缀,确保命中 isGlmAuthError。
+            if (!json || ![0, 200].includes(json.code) || !json.data) {
+                var bizCode = json && json.code;
+                var bizMsg = (json && (json.msg || json.message)) || '返回无数据';
+                throw new Error(bizCode === 401 || bizCode === 403
+                    ? '智谱认证失败(code ' + bizCode + '): ' + bizMsg
+                    : '智谱用量接口: ' + bizMsg);
+            }
+            return json;
         });
-        var userType = decodeJwtUserType(account.authorization);
-        var personalEdition = userType ? userType === 'PERSONAL' : !account.teamEdition;
-        var result = { index: index, name: account.name, platform: 'glm', responsiblePerson: account.responsiblePerson, phone: account.phone, notes: account.notes, keyCount: account.keyCount, teamEdition: account.teamEdition || undefined, personalEdition: personalEdition, isPublic: account.isPublic, risk: account.risk || undefined, resetCards: account.resetCards || undefined, data: json.data, success: true, cachedAt: Date.now() };
+        var result = Object.assign(glmUsageResultShell(account, index), { data: json.data, success: true, cachedAt: Date.now() });
         setCache(index, result, account);
         return result;
     } catch (err) {
-        return { index: index, name: account.name, platform: 'glm', responsiblePerson: account.responsiblePerson, phone: account.phone, notes: account.notes, keyCount: account.keyCount, teamEdition: account.teamEdition || undefined, isPublic: account.isPublic, risk: account.risk || undefined, resetCards: account.resetCards || undefined, error: err.message, success: false };
+        // 网页登录态失效(且无法自动重登)时,若账号配置过 API Key(usageApiKey)则走 Key 兜底查询。
+        // viaApiKey 标记让前端展示「Key 兜底」徽章,提醒网页 token 需要修复。
+        if (account.usageApiKey) {
+            try {
+                var keyJson = await fetchGLMUsageViaKey(account);
+                var keyResult = Object.assign(glmUsageResultShell(account, index), { data: keyJson.data, viaApiKey: true, success: true, cachedAt: Date.now() });
+                setCache(index, keyResult, account);
+                return keyResult;
+            } catch (keyErr) {
+                return Object.assign(glmUsageResultShell(account, index), { error: err.message + ';Key 兜底查询失败: ' + keyErr.message, success: false });
+            }
+        }
+        return Object.assign(glmUsageResultShell(account, index), { error: err.message, success: false });
     }
 }
 
@@ -316,6 +387,10 @@ module.exports = {
     loginGlm: loginGlm,
     saveGlmToken: saveGlmToken,
     withGlmAuthRetry: withGlmAuthRetry,
+    glmKeyUsageUrl: glmKeyUsageUrl,
+    glmKeyUsageHeaders: glmKeyUsageHeaders,
+    fetchGLMUsageViaKey: fetchGLMUsageViaKey,
+    glmUsageResultShell: glmUsageResultShell,
     fetchGLMUsage: fetchGLMUsage,
     fetchGLMExpire: fetchGLMExpire
 };

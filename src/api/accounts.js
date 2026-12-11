@@ -6,8 +6,8 @@ var { encryptSecret, decryptSecretOrNull } = require('../lib/crypto');
 
 var glmAccountsFile = config.accountsFile;
 
-// 需要加密落盘的凭证字段(密码类 + 登录态类)
-var CREDENTIAL_SECRET_FIELDS = ['glm_password', 'yescode_password', 'sub2api_password', 'sub2api_refresh_token', 'cookie', 'authorization', 'satoken'];
+// 需要加密落盘的凭证字段(密码类 + 登录态类 + 用量兜底 Key 类)
+var CREDENTIAL_SECRET_FIELDS = ['glm_password', 'yescode_password', 'sub2api_password', 'sub2api_refresh_token', 'cookie', 'authorization', 'satoken', 'usageApiKey'];
 
 function decryptAccounts(accounts) {
     return accounts.map(function(acc) {

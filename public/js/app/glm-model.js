@@ -57,7 +57,11 @@
       var kind = glmPlanKind((acc && acc.data && acc.data.limits) || []);
       var planTip = kind === 'credit' ? 'V3 积分制套餐:高峰按 100% 消耗积分,低峰按 50% 消耗' : 'v2 套餐:高峰时段按 3 倍消耗';
       var planLabel = kind === 'credit' ? 'V3' : 'v2';
-      return '<span class="plan-badge" title="" data-tooltip="' + esc(planTip) + '" aria-label="' + planLabel + '" tabindex="0">' + planLabel + '</span>';
+      // Key 兜底徽章:网页登录态已失效,当前用量经 API Key 反查,token 待修复
+      var keyBadge = (acc && acc.viaApiKey)
+        ? '<span class="level-badge level-badge-warn" data-tooltip="网页登录态失效,当前用量为 API Key 兜底查询,请尽快修复账号 token" aria-label="Key 兜底" tabindex="0">Key 兜底</span>'
+        : '';
+      return keyBadge + '<span class="plan-badge" title="" data-tooltip="' + esc(planTip) + '" aria-label="' + planLabel + '" tabindex="0">' + planLabel + '</span>';
     }
 
 

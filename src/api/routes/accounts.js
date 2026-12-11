@@ -39,6 +39,10 @@ module.exports = function(app) {
             if (accounts[idx].zcode && req.body && !('zcode' in req.body)) {
                 req.body.zcode = accounts[idx].zcode;
             }
+            // 表单同样不含 usageApiKey(网页 token 失效时的 Key 兜底查询凭证),替换时保留
+            if (accounts[idx].usageApiKey && req.body && !('usageApiKey' in req.body)) {
+                req.body.usageApiKey = accounts[idx].usageApiKey;
+            }
             accounts[idx] = req.body;
             saveInventory(accounts);
             res.json({ success: true });
