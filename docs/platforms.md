@@ -6,7 +6,7 @@
 
 | 平台 | 必填凭证 | 抓取方式 |
 |------|----------|----------|
-| 智谱 GLM | `authorization`(JWT)、`organization`、`project`;可选 `glm_username` + `glm_password`;可选 `usageApiKey`(用量兜底 API Key) | bigmodel.cn 任意请求头中的 `authorization` / `bigmodel-organization` / `bigmodel-project`;填了账号密码时 token 过期(401/403/405)会自动重新登录并回写 JWT;配了 `usageApiKey` 时网页登录态失效(含无法重登)会改用 API Key 向 open.bigmodel.cn 反查用量兜底,卡片显示「Key 兜底」徽章(`scripts/import-glm-usage-keys.js` 可从中转站导出文件按账号名批量导入) |
+| 智谱 GLM | `authorization`(JWT)、`organization`、`project`;可选 `glm_username` + `glm_password`;可选 `usageApiKey`(凭证兜底 API Key) | bigmodel.cn 任意请求头中的 `authorization` / `bigmodel-organization` / `bigmodel-project`;填了账号密码时 token 过期(401/403/405)会自动重新登录并回写 JWT;配了 `usageApiKey` 时网页登录态失效(含无法重登)会改用 API Key 重试同一请求(仅换鉴权头,Authorization 直接放裸 Key)——实测覆盖用量/模型用量曲线/订阅到期/重置卡(列表+使用)/风控/IP 白名单/用户 ID,仅 **API Key 管理(增删查)与控制台免登录直达**仍需网页 Token;卡片显示「Key 兜底」徽章。添加/编辑表单直接填 API Key 即可(仅填 Key 也可建号),粘贴 open.bigmodel.cn 请求的 fetch/cURL 会自动识别 `id.secret` 形态的 Key(`scripts/import-glm-usage-keys.js` 可从中转站导出文件按账号名批量导入) |
 | YesCode | `cookie` 与 `yescode_username` + `yescode_password` 至少一项(推荐账密) | co.yes.vg 请求中的完整 `Cookie`,或登录接口(auth/login)的 fetch(自动解析账密)。`yescode_username` 必须填账户邮箱(profile 用户名无法登录);官方 Cookie 有效期仅 24h,配了账密后失效自动重登并回写,无需再手动抓 Cookie。历史账号会在 Cookie 有效时从 profile 自动校准邮箱 |
 | Sub2API 中转站 | `base_url`;`authorization` 与 `sub2api_email` + `sub2api_password` 至少一项(推荐账密);可选 `alias` 站点别名;可选 `checkin_url` + `checkin_info_url`(签到活动) | 任意 sub2api 部署站点(如 super-nb.me / ai98pro.xyz)。粘贴登录接口或控制台请求的 fetch/cURL,自动识别站点并解析账密。并行抓取 `auth/me`(余额)、`subscriptions`(订阅)、`usage/dashboard/stats`(今日/累计 Token 与费用);卡片以余额 + 今日用量为主,过期超 3 天的订阅自动隐藏。token 24h 失效自动重登。旧火狸账号自动兼容(回退 huolilink.com 与 `huoli_*` 字段)。签到活动(super-nb 模式 `/activity/v1/checkin`):粘贴签到页请求自动补全两个接口,卡片显示 今日已签到/未签到,服务端每半小时自动签到(已签跳过,409 幂等),详情页可手动「立即签到」 |
 | 火山(AgentPlan=火山A / CodingPlan=火山C) | `cookie`、`csrf`、可选 `web_id`、`planType` | console.volcengine.com 请求(用 cURL 复制带出完整 Cookie);添加账号时选套餐类型:AgentPlan 抓 `GetAgentPlanAFPUsage`,CodingPlan 抓 `GetCodingPlanUsage`。两者同一登录会话,Cookie/CSRF 共用 |
@@ -34,7 +34,7 @@
 
 | 平台 | 失效表现 | 自动处理 |
 |------|----------|----------|
-| 智谱 GLM | JWT 过期(网页接口对失效 token 返回 HTTP 200 + `{"code":401,"msg":"登录状态已过期"}`,已按业务 code 判失败) | 配了 `glm_username`/`glm_password` 时 401/403/405 自动重登并回写 JWT;否则配了 `usageApiKey` 时走 Key 兜底查用量;两者都没有则需重新抓 token |
+| 智谱 GLM | JWT 过期(网页接口对失效 token 返回 HTTP 200 + `{"code":401,"msg":"登录状态已过期"}`,已按业务 code 判失败) | 配了 `glm_username`/`glm_password` 时 401/403/405 自动重登并回写 JWT;仍失败且配了 `usageApiKey` 时,用量/到期/重置卡/风控/IP 白名单/模型用量等请求自动改用 API Key 鉴权重试(API Key 管理与控制台直达除外);两者都没有则需重新抓 token |
 | YesCode | 官方 Cookie 有效期仅 24h | 配了账密自动重登续期 |
 | Sub2API | token 24h 失效 | 配了账密自动续登 |
 | 火山 | Cookie/CSRF 过期 | 需重抓 Cookie/CSRF |

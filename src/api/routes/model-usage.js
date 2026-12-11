@@ -55,7 +55,7 @@ module.exports = function(app) {
                 + encodeURIComponent(startDate) + '&endTime=' + encodeURIComponent(endDate);
             // 团队版需带 type=2，否则拿到的是个人维度数据（与 quota/limit 口径一致）
             if (account.teamEdition) url += '&type=2';
-            var json = await glm.withGlmAuthRetry(account, i, function(acc) {
+            var json = await glm.glmApiJson(account, i, function(acc) {
                 return httpsGet(url, glm.makeHeaders(acc));
             });
             res.json(json);

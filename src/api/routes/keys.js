@@ -8,7 +8,7 @@ var { clearCacheIndex, patchCachedResult } = require('../cache');
 var {
     makeHeaders, keysUrl, ipWhitelistUrl, riskInfoUrl, resetCardsUrl, resetCardUseUrl,
     subscriptionListUrl, RESET_CARD_USE_TYPES, RISK_TIPS, RISK_TIPS_FALLBACK,
-    parseGlmResetCards, persistGlmResetCards, isValidIp, uuidV4, withGlmAuthRetry
+    parseGlmResetCards, persistGlmResetCards, isValidIp, uuidV4, glmApiJson
 } = require('../platforms/glm');
 
 function getAccount(req) {
@@ -27,7 +27,7 @@ module.exports = function(app, options = {}) {
             if ((account.platform || 'glm') !== 'glm') {
                 return res.json([]);
             }
-            var json = await withGlmAuthRetry(account, i, function(acc) {
+            var json = await glmApiJson(account, i, function(acc) {
                 return httpsGet(keysUrl(acc, '?keyType=' + (acc.teamEdition ? 2 : 1)), makeHeaders(acc));
             });
             var keys = json.data || [];
@@ -44,7 +44,7 @@ module.exports = function(app, options = {}) {
             var i = parseInt(req.params.index);
             var account = getAccount(req);
             if (!account) return res.status(404).json({ error: '未找到账号' });
-            var json = await withGlmAuthRetry(account, i, function(acc) {
+            var json = await glmApiJson(account, i, function(acc) {
                 return httpsGet(keysUrl(acc, '/copy/' + req.params.apiKey), makeHeaders(acc));
             });
             res.json(json.data || {});
@@ -56,7 +56,7 @@ module.exports = function(app, options = {}) {
             var i = parseInt(req.params.index);
             var account = getAccount(req);
             if (!account) return res.status(404).json({ error: '未找到账号' });
-            var json = await withGlmAuthRetry(account, i, function(acc) {
+            var json = await glmApiJson(account, i, function(acc) {
                 return httpsRequest('POST', keysUrl(acc), makeHeaders(acc), { name: req.body.name, keyType: acc.teamEdition ? 2 : 1 });
             });
             res.json(json.data || {});
@@ -68,7 +68,7 @@ module.exports = function(app, options = {}) {
             var i = parseInt(req.params.index);
             var account = getAccount(req);
             if (!account) return res.status(404).json({ error: '未找到账号' });
-            await withGlmAuthRetry(account, i, function(acc) {
+            await glmApiJson(account, i, function(acc) {
                 return httpsRequest('DELETE', keysUrl(acc, '/' + req.params.apiKey), makeHeaders(acc));
             });
             res.json({ success: true });
@@ -83,7 +83,7 @@ module.exports = function(app, options = {}) {
             var account = getAccount(req);
             if (!account) return res.status(404).json({ error: '未找到账号' });
             if ((account.platform || 'glm') !== 'glm') return res.json([]);
-            var json = await withGlmAuthRetry(account, i, function(acc) {
+            var json = await glmApiJson(account, i, function(acc) {
                 return httpsGet(ipWhitelistUrl(acc, '/list'), makeHeaders(acc));
             });
             if (json && json.code != null && json.code !== 200) throw new Error(json.msg || '查询失败');
@@ -98,7 +98,7 @@ module.exports = function(app, options = {}) {
             if (!account) return res.status(404).json({ error: '未找到账号' });
             var ip = (req.body && req.body.ipAddress || '').trim();
             if (!isValidIp(ip)) return res.status(400).json({ error: 'IP 地址格式不正确,支持 IPv4 或 IPv4/CIDR,如 1.2.3.4 或 10.0.0.0/8' });
-            var json = await withGlmAuthRetry(account, i, function(acc) {
+            var json = await glmApiJson(account, i, function(acc) {
                 return httpsRequest('POST', ipWhitelistUrl(acc), makeHeaders(acc), { ipAddress: ip });
             });
             if (json && json.code != null && json.code !== 200) throw new Error(json.msg || '添加失败');
@@ -111,7 +111,7 @@ module.exports = function(app, options = {}) {
             var i = parseInt(req.params.index);
             var account = getAccount(req);
             if (!account) return res.status(404).json({ error: '未找到账号' });
-            var json = await withGlmAuthRetry(account, i, function(acc) {
+            var json = await glmApiJson(account, i, function(acc) {
                 return httpsRequest('DELETE', ipWhitelistUrl(acc, '/' + req.params.id), makeHeaders(acc));
             });
             if (json && json.code != null && json.code !== 200) throw new Error(json.msg || '删除失败');
@@ -134,7 +134,7 @@ module.exports = function(app, options = {}) {
             if (account.teamEdition) {
                 return res.json({ level: null, text: '', teamEdition: true });
             }
-            var json = await withGlmAuthRetry(account, i, function(acc) {
+            var json = await glmApiJson(account, i, function(acc) {
                 return httpsGet(riskInfoUrl(), makeHeaders(acc));
             });
             var level = (json && json.data != null) ? json.data : null;
@@ -168,7 +168,7 @@ module.exports = function(app, options = {}) {
             require('../platforms/minimax').persistMinimaxResetCards(i, cards);
             return { cards: cards, checkedAt: Date.now() };
         }
-        var json = await withGlmAuthRetry(account, i, function(acc) {
+        var json = await glmApiJson(account, i, function(acc) {
             return httpsGet(resetCardsUrl(), makeHeaders(acc), { timeoutMs: 15000 });
         });
         if (!json || ![0, 200].includes(json.code) || !json.data ||
@@ -270,7 +270,7 @@ module.exports = function(app, options = {}) {
             if (account.customerId && req.query.force !== '1') {
                 return res.json({ customerId: account.customerId, cached: true });
             }
-            var json = await withGlmAuthRetry(account, i, function(acc) {
+            var json = await glmApiJson(account, i, function(acc) {
                 return httpsGet(subscriptionListUrl(), makeHeaders(acc));
             });
             var list = (json && json.data) || [];

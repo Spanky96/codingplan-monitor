@@ -7,7 +7,7 @@ var { httpsGet, httpsRequest } = require('../../lib/http');
 var { readAccounts } = require('../accounts');
 var { checkAuth } = require('../auth');
 var {
-    makeHeaders, ipWhitelistUrl, isValidIp, planIpWhitelistChanges, withGlmAuthRetry
+    makeHeaders, ipWhitelistUrl, isValidIp, planIpWhitelistChanges, glmApiJson
 } = require('../platforms/glm');
 
 // 节流间隔,双层:账号内逐条增删之间 opGap(替换模式删 N 条是连发请求);
@@ -46,22 +46,22 @@ function ipBatchAccountFingerprint(account) {
     return [account && account.organization, account && account.project].join('/');
 }
 
-// 真实外部依赖:三个操作均走 withGlmAuthRetry(401 自动重登回写)+ 超时兜底
+// 真实外部依赖:三个操作均走 glmApiJson(401 自动重登回写;网页 token 失效时 API Key 兜底)+ 超时兜底
 var defaultDeps = {
     gapMs: ACCOUNT_GAP_MS,
     opGapMs: OP_GAP_MS,
     list: function(account, index) {
-        return withTimeout(withGlmAuthRetry(account, index, function(acc) {
+        return withTimeout(glmApiJson(account, index, function(acc) {
             return httpsGet(ipWhitelistUrl(acc, '/list'), makeHeaders(acc));
         }), REQUEST_TIMEOUT_MS);
     },
     add: function(account, index, ip) {
-        return withTimeout(withGlmAuthRetry(account, index, function(acc) {
+        return withTimeout(glmApiJson(account, index, function(acc) {
             return httpsRequest('POST', ipWhitelistUrl(acc), makeHeaders(acc), { ipAddress: ip });
         }), REQUEST_TIMEOUT_MS);
     },
     remove: function(account, index, id) {
-        return withTimeout(withGlmAuthRetry(account, index, function(acc) {
+        return withTimeout(glmApiJson(account, index, function(acc) {
             return httpsRequest('DELETE', ipWhitelistUrl(acc, '/' + id), makeHeaders(acc));
         }), REQUEST_TIMEOUT_MS);
     }

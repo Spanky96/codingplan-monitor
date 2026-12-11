@@ -21,7 +21,7 @@ async function list(account, index) {
         minimax.persistMinimaxResetCards(index, cards);
         return cards;
     }
-    const json = await glm.withGlmAuthRetry(account, index, a =>
+    const json = await glm.glmApiJson(account, index, a =>
         http.httpsGet(glm.resetCardsUrl(), glm.makeHeaders(a), { timeoutMs: 15000 }));
     if (!json || (json.code != null && json.code !== 200)) throw new Error('获取重置卡失败');
     const cards = glm.parseGlmResetCards(json.data);
@@ -123,7 +123,7 @@ async function use(index, type, recordId, automatic = false) {
                     throw Object.assign(new Error(minimaxOutcomeMessage(json.outcome)), { verdict });
                 }
             } else {
-                json = await glm.withGlmAuthRetry(account, index, a => http.httpsRequest('POST', glm.resetCardUseUrl(), glm.makeHeaders(a), {
+                json = await glm.glmApiJson(account, index, a => http.httpsRequest('POST', glm.resetCardUseUrl(), glm.makeHeaders(a), {
                     targetType: 'PERSONAL', resetType: glm.RESET_CARD_USE_TYPES[type], recordId, requestId,
                     ...(card.grantType ? { grantType: card.grantType } : {})
                 }, { timeoutMs: 20000 }));

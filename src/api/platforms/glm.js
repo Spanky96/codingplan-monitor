@@ -224,34 +224,47 @@ async function withGlmAuthRetry(account, index, requestFn) {
     }
 }
 
-// ============ GLM 用量的 API Key 兜底 ============
-// 智谱开放平台提供同一份用量数据的 Key 鉴权入口(网页登录态失效时兜底):
-// GET https://open.bigmodel.cn/api/monitor/usage/quota/limit
-// 鉴权:Authorization 头直接放完整 API Key(id.secret 形态),不加 Bearer 前缀。
-// 团队版与网页接口同参(?type=2 + bigmodel-organization/bigmodel-project 头),
-// 返回 data 结构与网页接口一致(limits[]/level),前端无需区分解析。
-function glmKeyUsageUrl(account) {
-    return 'https://open.bigmodel.cn/api/monitor/usage/quota/limit' + (account.teamEdition ? '?type=2' : '');
+// ============ GLM 凭证兜底(网页 JWT → API Key)============
+// 实测(2026-12-11):bigmodel.cn 上除 API Key 管理接口(/api/biz/v1/.../api_keys,对 Key 返回 403)
+// 外,用量/模型用量曲线/订阅/到期/重置卡(list+use)/风控/IP 白名单(增删查)等接口均接受
+// API Key 鉴权——Authorization 头直接放完整 Key(id.secret 形态,不加 Bearer),其余请求头不变。
+// 网页登录态失效且无法自动重登的账号,配置 usageApiKey 后这些功能全部可用。
+
+// 业务信封认证失败:HTTP 200 + body {"code":401,"msg":"登录状态已过期"} 形态(网页 token 失效常态)
+function glmEnvelopeAuthFailed(json) {
+    return !!json && typeof json === 'object' && (json.code === 401 || json.code === 403);
 }
 
-function glmKeyUsageHeaders(account) {
-    var headers = {
-        'accept': 'application/json, text/plain, */*',
-        'authorization': account.usageApiKey
+// 统一请求封装:先走网页 JWT(withGlmAuthRetry 自动重登回写);仍认证失败且账号配了
+// usageApiKey 时,把鉴权头换成 Key 重试同一请求(URL 不变)。返回 { json, viaKey } 标记来源。
+// 非认证类错误(网络/超时/业务 code 非 401/403)不触发 Key 重试,原样抛出。
+async function withGlmCredentialFallback(account, index, requestFn) {
+    var validate = function(json) {
+        if (glmEnvelopeAuthFailed(json)) {
+            throw new Error('智谱认证失败(code ' + json.code + '): ' + (json.msg || json.message || ''));
+        }
+        return json;
     };
-    if (account.teamEdition) {
-        headers['bigmodel-organization'] = account.organization;
-        headers['bigmodel-project'] = account.project;
+    try {
+        var json = await withGlmAuthRetry(account, index, function(acc) {
+            return Promise.resolve(requestFn(acc)).then(validate);
+        });
+        return { json: json, viaKey: false };
+    } catch (webErr) {
+        if (!isGlmAuthError(webErr) || !account.usageApiKey) throw webErr;
+        try {
+            var keyJson = validate(await requestFn(Object.assign({}, account, { authorization: account.usageApiKey })));
+            return { json: keyJson, viaKey: true };
+        } catch (keyErr) {
+            throw new Error(webErr.message + ';Key 兜底失败: ' + keyErr.message);
+        }
     }
-    return headers;
 }
 
-async function fetchGLMUsageViaKey(account) {
-    var json = await httpsGet(glmKeyUsageUrl(account), glmKeyUsageHeaders(account), { timeoutMs: 15000 });
-    if (!json || ![0, 200].includes(json.code) || !json.data) {
-        throw new Error('Key 用量接口返回异常: ' + ((json && (json.msg || json.message)) || '无数据'));
-    }
-    return json;
+// withGlmCredentialFallback 的便捷封装:直接返回响应体(多数路由只关心 json)
+async function glmApiJson(account, index, requestFn) {
+    var r = await withGlmCredentialFallback(account, index, requestFn);
+    return r.json;
 }
 
 // 用量结果的公共骨架(成功/失败/Key 兜底三路共用,保证字段一致)
@@ -275,38 +288,17 @@ function glmUsageResultShell(account, index) {
 
 async function fetchGLMUsage(account, index) {
     try {
-        var json = await withGlmAuthRetry(account, index, async function(acc) {
+        var r = await withGlmCredentialFallback(account, index, function(acc) {
             var url = 'https://bigmodel.cn/api/monitor/usage/quota/limit';
             if (acc.teamEdition) url += '?type=2';
-            var json = await httpsGet(url, makeHeaders(acc), { timeoutMs: 15000 });
-            // 网页接口对失效 token 返回 HTTP 200 + body {"code":401,"msg":"登录状态已过期"},
-            // 不校验业务 code 会把空数据当成功;在这里抛错才能触发自动重登与 Key 兜底。
-            // 业务 code 401/403 时消息带「认证失败」前缀,确保命中 isGlmAuthError。
-            if (!json || ![0, 200].includes(json.code) || !json.data) {
-                var bizCode = json && json.code;
-                var bizMsg = (json && (json.msg || json.message)) || '返回无数据';
-                throw new Error(bizCode === 401 || bizCode === 403
-                    ? '智谱认证失败(code ' + bizCode + '): ' + bizMsg
-                    : '智谱用量接口: ' + bizMsg);
-            }
-            return json;
+            return httpsGet(url, makeHeaders(acc), { timeoutMs: 15000 });
         });
-        var result = Object.assign(glmUsageResultShell(account, index), { data: json.data, success: true, cachedAt: Date.now() });
+        if (!r.json || !r.json.data) throw new Error('智谱用量接口返回无数据');
+        // viaApiKey 标记让前端展示「Key 兜底」徽章,提醒网页 token 需要修复
+        var result = Object.assign(glmUsageResultShell(account, index), { data: r.json.data, viaApiKey: r.viaKey || undefined, success: true, cachedAt: Date.now() });
         setCache(index, result, account);
         return result;
     } catch (err) {
-        // 网页登录态失效(且无法自动重登)时,若账号配置过 API Key(usageApiKey)则走 Key 兜底查询。
-        // viaApiKey 标记让前端展示「Key 兜底」徽章,提醒网页 token 需要修复。
-        if (account.usageApiKey) {
-            try {
-                var keyJson = await fetchGLMUsageViaKey(account);
-                var keyResult = Object.assign(glmUsageResultShell(account, index), { data: keyJson.data, viaApiKey: true, success: true, cachedAt: Date.now() });
-                setCache(index, keyResult, account);
-                return keyResult;
-            } catch (keyErr) {
-                return Object.assign(glmUsageResultShell(account, index), { error: err.message + ';Key 兜底查询失败: ' + keyErr.message, success: false });
-            }
-        }
         return Object.assign(glmUsageResultShell(account, index), { error: err.message, success: false });
     }
 }
@@ -333,7 +325,7 @@ function glmActiveSubscription(json) {
 // 拉取订阅列表:积分制(新版)套餐的到期兜底 + 自动续费标记(autoRenew 0/1,体验卡接口不含该字段);软失败返回 null。
 async function glmSubscriptionInfo(account, index) {
     try {
-        var json = await withGlmAuthRetry(account, index, async function(acc) {
+        var json = await glmApiJson(account, index, function(acc) {
             return httpsGet(subscriptionListUrl(), makeHeaders(acc));
         });
         return glmActiveSubscription(json);
@@ -344,7 +336,7 @@ async function glmSubscriptionInfo(account, index) {
 
 async function fetchGLMExpire(account, index) {
     try {
-        var json = await withGlmAuthRetry(account, index, async function(acc) {
+        var json = await glmApiJson(account, index, function(acc) {
             return httpsGet('https://bigmodel.cn/api/biz/trial-cards/current-user', makeHeaders(acc));
         });
         var expireTime = json.data && json.data.expireTime;
@@ -387,9 +379,9 @@ module.exports = {
     loginGlm: loginGlm,
     saveGlmToken: saveGlmToken,
     withGlmAuthRetry: withGlmAuthRetry,
-    glmKeyUsageUrl: glmKeyUsageUrl,
-    glmKeyUsageHeaders: glmKeyUsageHeaders,
-    fetchGLMUsageViaKey: fetchGLMUsageViaKey,
+    glmEnvelopeAuthFailed: glmEnvelopeAuthFailed,
+    withGlmCredentialFallback: withGlmCredentialFallback,
+    glmApiJson: glmApiJson,
     glmUsageResultShell: glmUsageResultShell,
     fetchGLMUsage: fetchGLMUsage,
     fetchGLMExpire: fetchGLMExpire

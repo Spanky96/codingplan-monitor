@@ -256,6 +256,7 @@
         + '<div class="form-group"><label class="form-label">Project ID</label><input class="form-input" id="f_proj" value="' + esc(a.project||'') + '"></div></div>'
         + '<div class="form-row"><div class="form-group"><label class="form-label">登录账号（可选）</label><input class="form-input" id="f_glm_username" placeholder="Token 失效时自动重新登录" value="' + esc(a.glm_username||'') + '" autocomplete="off"></div>'
         + '<div class="form-group"><label class="form-label">登录密码（可选）</label><input class="form-input" type="password" id="f_glm_password" placeholder="非必填；与账号同时填写才启用自动重登" value="' + esc(a.glm_password||'') + '" autocomplete="new-password"></div></div>'
+        + '<div class="form-group"><label class="form-label">API Key（可选，凭证兜底）</label><textarea class="form-input" id="f_usage_key" placeholder="id.secret 形态；网页 Token 失效且未配账密时，自动用该 Key 反查用量/到期/重置卡/风控/IP 白名单（Key 管理与控制台直达除外，仍需网页 Token）">' + esc(a.usageApiKey||'') + '</textarea></div>'
         + '<div class="form-group"><label class="form-label" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="f_team_edition"' + (a.teamEdition ? ' checked' : '') + ' style="width:16px;height:16px;cursor:pointer"> 团队版（接口 URL 加 type=2）</label></div>'
         + '<div class="form-group"><label class="form-label" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="f_zcode_enabled"' + (a.zcode && a.zcode.enabled === true ? ' checked' : '') + '> 启用 ZCode Coding Plan 接入</label>'
         + '<div style="font-size:12px;color:var(--text-mute);margin-top:6px">仅支持个人套餐。已设置跟随的中转站账号会使用 ZCode 渠道，关闭后使用原 API Key。</div></div>'
@@ -510,12 +511,21 @@
       document.getElementById('f_platform').value = 'glm';
       onPlatformChange();
       var n = 0;
-      var auth = extractHeader(t, 'authorization'); if (auth) { document.getElementById('f_auth').value = auth; n++; }
+      var auth = extractHeader(t, 'authorization');
+      if (auth) {
+        // 网页 JWT(eyJ 开头)填 Token;id.secret 两段式(API Key)填凭证兜底 Key;其余原样进 Token
+        var bare = auth.replace(/^Bearer\s+/i, '');
+        if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(bare) && !/^eyJ/.test(bare)) {
+          document.getElementById('f_usage_key').value = bare; n++;
+        } else {
+          document.getElementById('f_auth').value = bare; n++;
+        }
+      }
       var org = extractHeader(t, 'bigmodel-organization'); if (org) { document.getElementById('f_org').value = org; n++; }
       var proj = extractHeader(t, 'bigmodel-project'); if (proj) { document.getElementById('f_proj').value = proj; n++; }
       // 自动识别团队版：URL 中包含 type=2
       if (/[?&]type=2/.test(t)) { document.getElementById('f_team_edition').checked = true; }
-      if (!n) alert('未能解析出 token、organization 或 project');
+      if (!n) alert('未能解析出 token、API Key、organization 或 project');
     }
 
     function saveAccount() {
@@ -596,11 +606,15 @@
         body.project = document.getElementById('f_proj').value.trim();
         body.glm_username = document.getElementById('f_glm_username').value.trim();
         body.glm_password = document.getElementById('f_glm_password').value;
+        // 凭证兜底 Key:始终随表单提交,清空即移除(空串覆盖旧值,服务端仅在该字段缺席时保留)
+        body.usageApiKey = document.getElementById('f_usage_key').value.trim();
         body.teamEdition = document.getElementById('f_team_edition').checked || undefined;
         body.zcode = { enabled: document.getElementById('f_zcode_enabled').checked,
           relayAccountName: document.getElementById('f_zcode_relay_name').value.trim() };
         if (body.zcode.enabled && body.teamEdition) { alert('ZCode 接入当前支持个人 Coding Plan 账号'); return; }
-        if (!body.name || !body.authorization) { alert('账号名称和 Token 不能为空'); return; }
+        // 仅填 API Key 也可建号:用量/到期/重置卡/风控/IP 白名单走 Key 兜底;Key 管理与控制台直达需网页 Token
+        if (!body.name) { alert('账号名称不能为空'); return; }
+        if (!body.authorization && !body.usageApiKey) { alert('账号名称和 Token 或 API Key 至少填写一项；仅填 API Key 时用量等查询走 Key 兜底，但 API Key 管理和控制台直达需要网页 Token'); return; }
         // 账密需成对：只填其一也允许保存，但不会触发自动重登
         if ((body.glm_username && !body.glm_password) || (!body.glm_username && body.glm_password)) {
           if (!confirm('登录账号/密码需同时填写才会在 Token 失效时自动重登。当前只填了一项，仍要保存吗？')) return;
