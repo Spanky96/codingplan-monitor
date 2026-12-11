@@ -799,7 +799,17 @@
 
       if (admin) {
         fetch(API_PREFIX + '/api/keys/' + index, { headers: authHeaders() }).then(function(r){return r.json()}).then(function(keys) {
-          if (keys.error) { document.getElementById('keysContainer').innerHTML = '<p class="error-text">' + esc(keys.error) + '</p>'; return; }
+          if (keys.error) {
+            // API Key 管理接口只认网页 JWT(对 API Key 鉴权返回 403):网页 Token 缺失/失效的
+            // 账号展示接入形式说明而非裸报错,并隐藏「创建」入口;网络等其他错误仍原样展示
+            if (/认证失败|HTTP\s+40[135]|登录.*(失效|过期)/i.test(keys.error)) {
+              var createBox = document.querySelector('#dpanel-keys-' + index + ' .keys-create');
+              if (createBox) createBox.style.display = 'none';
+              document.getElementById('keysContainer').innerHTML = '<p style="color:var(--text-mute);font-size:13px">API Key 管理需以网页 Token 形式接入——当前账号未配置有效 Token(API Key 接入不支持管理 Key),补抓 Token 后即可在此查看与创建。</p>';
+              return;
+            }
+            document.getElementById('keysContainer').innerHTML = '<p class="error-text">' + esc(keys.error) + '</p>'; return;
+          }
           accAt(index).keyCount = keys.length || 0;
           updateCard(index, accAt(index));
           if (!keys.length) { document.getElementById('keysContainer').innerHTML = '<p style="color:var(--text-mute);font-size:13px">无 API Key</p>'; return; }

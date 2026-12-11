@@ -227,6 +227,18 @@ test('非认证类错误(HTTP 500)不触发 Key 兜底', async function() {
     });
 });
 
+test('仅 Key 接入(无网页 Token)直接走 Key,不发起网页请求', async function() {
+    callLog = [];
+    var account = baseAccount({ authorization: '', usageApiKey: 'GOOD_KEY_123' });
+    var result = await api._fetchGLMUsage(account, 0);
+    assert.equal(result.success, true);
+    assert.equal(result.viaApiKey, true);
+    assert.equal(result.data.level, 'lite');
+    var quotaCalls = callLog.filter(function(c) { return c.url.indexOf('/api/monitor/usage/quota/limit') >= 0; });
+    assert.equal(quotaCalls.length, 1);
+    assert.equal(quotaCalls[0].headers.authorization, 'GOOD_KEY_123');
+});
+
 test('团队版账号的 Key 兜底请求保持 ?type=2 与组织/项目头', async function() {
     callLog = [];
     var account = baseAccount({ usageApiKey: 'GOOD_KEY_123', teamEdition: true });

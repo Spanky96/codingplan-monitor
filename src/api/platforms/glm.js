@@ -4,12 +4,12 @@ var { httpsGet, httpsRequest } = require('../../lib/http');
 var { readAccounts, writeAccounts } = require('../accounts');
 var { setCache, setExpireCache, patchCachedResult } = require('../cache');
 function makeHeaders(account) {
-    return {
-        'accept': 'application/json, text/plain, */*',
-        'authorization': account.authorization,
-        'bigmodel-organization': account.organization,
-        'bigmodel-project': account.project,
-    };
+    // 仅 Key 接入的账号没有 authorization/organization/project:undefined 头会让请求直接抛错,按需携带
+    var headers = { 'accept': 'application/json, text/plain, */*' };
+    if (account.authorization) headers['authorization'] = account.authorization;
+    if (account.organization) headers['bigmodel-organization'] = account.organization;
+    if (account.project) headers['bigmodel-project'] = account.project;
+    return headers;
 }
 
 function keysUrl(account, suffix) {
@@ -245,6 +245,17 @@ async function withGlmCredentialFallback(account, index, requestFn) {
         }
         return json;
     };
+    var viaKey = function() {
+        return requestFn(Object.assign({}, account, { authorization: account.usageApiKey })).then(validate);
+    };
+    // 仅 Key 接入(无网页 Token):跳过注定 401 的网页请求直接走 Key
+    if (!account.authorization && account.usageApiKey) {
+        try {
+            return { json: await viaKey(), viaKey: true };
+        } catch (keyErr) {
+            throw new Error('API Key 请求失败: ' + keyErr.message);
+        }
+    }
     try {
         var json = await withGlmAuthRetry(account, index, function(acc) {
             return Promise.resolve(requestFn(acc)).then(validate);
@@ -253,8 +264,7 @@ async function withGlmCredentialFallback(account, index, requestFn) {
     } catch (webErr) {
         if (!isGlmAuthError(webErr) || !account.usageApiKey) throw webErr;
         try {
-            var keyJson = validate(await requestFn(Object.assign({}, account, { authorization: account.usageApiKey })));
-            return { json: keyJson, viaKey: true };
+            return { json: await viaKey(), viaKey: true };
         } catch (keyErr) {
             throw new Error(webErr.message + ';Key 兜底失败: ' + keyErr.message);
         }
