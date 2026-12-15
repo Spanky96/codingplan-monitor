@@ -8,6 +8,7 @@ var { fetchQwenUsage, fetchQwenModelUsage } = require('./qwen');
 var { fetchMiniMaxUsage, fetchMiniMaxModelUsage } = require('./minimax');
 var { fetchStepfunUsage, fetchStepfunModelUsage } = require('./stepfun');
 var { fetchZenmuxUsage, fetchZenmuxModelUsage } = require('./zenmux');
+var { fetchJimengUsage } = require('./jimeng');
 var { fetchTelecomUsage } = require('./telecom');
 
 // ============ 统一调度 ============
@@ -34,6 +35,9 @@ async function fetchAccountUsage(account, index) {
     }
     if (platform === 'zenmux') {
         return fetchZenmuxUsage(account, index);
+    }
+    if (platform === 'jimeng') {
+        return fetchJimengUsage(account, index);
     }
     if (platform === 'telecomjs') {
         return fetchTelecomUsage(account, index);

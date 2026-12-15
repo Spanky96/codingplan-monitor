@@ -108,6 +108,7 @@ function platformLabel(platform, fallback = '智谱') {
     if (platform === 'minimax') return 'MiniMax';
     if (platform === 'stepfun') return '阶跃星辰';
     if (platform === 'zenmux') return 'ZenMux';
+    if (platform === 'jimeng') return '即梦';
     if (platform === 'openai') return 'OpenAI';
     if (platform === 'anthropic') return 'Anthropic';
     if (platform === 'gemini') return 'Gemini';
@@ -135,6 +136,12 @@ function buildAliasMap(accounts) {
 // 平台 data 内的身份字段清洗:仅拷贝要改的嵌套容器,未涉及的对象保持原引用(响应序列化只读)
 function maskPlatformData(platform, data) {
     if (!data || typeof data !== 'object') return data;
+    if (platform === 'jimeng') {
+        var safe = Object.assign({}, data);
+        delete safe.displayName;
+        delete safe.accountId;
+        return safe;
+    }
     if (platform === 'yescode') {
         if (data.username == null && data.email == null) return data;
         var yc = Object.assign({}, data);

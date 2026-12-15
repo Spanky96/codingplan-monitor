@@ -244,6 +244,16 @@
       renderCards(accountsData);
     }
 
+    // Poll only this account while the dashboard is visible. Keep the existing queue and session guard.
+    function pollJimengUsage() {
+      if (document.hidden) return;
+      accountsData.forEach(function(acc, slot) {
+        if (acc && acc.platform === 'jimeng' && !isUsagePending(acc)) {
+          fillPendingCard(acc.index == null ? slot : acc.index, false, captureAdminSession());
+        }
+      });
+    }
+
     function loadData(force) {
       localUsageState = 'loading';
       var relay = loadRelayUsage(force);
@@ -322,6 +332,7 @@
       loadWeights();
       if (typeof loadScheduler === 'function') loadScheduler();
     }, RELAY_USAGE_INTERVAL_MS);
+    setInterval(pollJimengUsage, 60000);
     setInterval(function(){ if (isAdmin() && FEATURES.relayEnabled && !document.hidden) loadAccountTokens(); }, 60000);
     // Imported telemetry has its own short cadence, even with no local accounts.
     setInterval(function(){
@@ -332,6 +343,7 @@
     setInterval(function(){ if (canViewRelayActivity() && !document.hidden) loadActivityUsage(); }, 5 * 60 * 1000);
     document.addEventListener('visibilitychange', function() {
       if (document.hidden) return;
+      pollJimengUsage();
       pollRelayUsage();
       pollRelayTelemetry();
       if (canViewRelayActivity()) {

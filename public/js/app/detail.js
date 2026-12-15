@@ -717,6 +717,12 @@
         return;
       }
 
+      if (acc.platform === 'jimeng') {
+        renderJimengDetail(index, acc);
+        document.getElementById('modalOverlay').classList.add('active');
+        return;
+      }
+
       if ((acc.platform || 'glm') === 'zenmux') {
         renderZenmuxDetail(index, acc);
         document.getElementById('modalOverlay').classList.add('active');

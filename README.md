@@ -49,9 +49,10 @@
 | Sub2API 中转站 | ✅ 余额+今日用量 | — | ✅ | ✅ Refresh Token / 账密 | — | — | — | — |
 | ZenMux | ✅ Flow 窗口 | ✅ 7/30 天·逐模型 | ✅ | ✅ 长期 Key | — | — | — | — |
 | YesCode | ✅ | — | — | ✅ 账密重登 | — | — | — | — |
+| [即梦](docs/platforms.md#即梦个人账号) | ✅ 可用积分 | — | ✅ 会员与各批积分（网桥提供时） | — | — | — | — | — |
 | 智云·天翼 | ✅ 余额 | — | — | ✅ 扫码重登 | — | — | — | — |
 
-> 全平台通用:权重徽标、深色模式、隐私模式;管理员另有控制台免登录直达(智谱 / MiniMax,配合油猴脚本)。
+> 全平台支持深色模式和隐私模式。即梦仅用于监控视频积分，其他平台另有权重徽标。智谱和 MiniMax 管理员可配合油猴脚本免登录直达控制台。
 
 ## 🚀 快速开始
 
@@ -74,6 +75,8 @@ docker compose up -d --build
 或使用一键脚本:`./deploy.sh start | stop | restart | status | logs | update`,详见 [docs/deployment.md](docs/deployment.md)。
 
 ## 🔑 添加账号
+
+即梦个人账号可通过[官方 CLI 网桥](docs/platforms.md#即梦个人账号)监控，面板只需添加账号名称。
 
 首次启动自动创建空的 `accounts.json`。打开页面 → 右上角 **「管理账号」** → 逐个录入:到对应平台控制台任意抓一个请求,Copy as fetch / cURL 粘贴进来即可自动解析凭证。
 

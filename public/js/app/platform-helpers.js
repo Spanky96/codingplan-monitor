@@ -116,6 +116,7 @@
       if (platform === 'qwen') return '<span class="platform-tag platform-qwen">' + ptLogo('qwen') + '千问</span>';
       if (platform === 'minimax') return '<span class="platform-tag platform-minimax">' + ptLogo('minimax') + 'MiniMax</span>';
       if (platform === 'stepfun') return '<span class="platform-tag platform-stepfun">' + ptLogo('stepfun') + '阶跃星辰</span>';
+      if (platform === 'jimeng') return '<span class="platform-tag platform-jimeng">即梦</span>';
       if (platform === 'zenmux') return '<span class="platform-tag platform-zenmux">' + ptZenmuxLogo() + 'ZenMux</span>';
       return '<span class="platform-tag platform-glm">' + ptLogo('glm') + '智谱</span>';
     }

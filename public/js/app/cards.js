@@ -36,7 +36,7 @@ function cardHeaderStatus(button, name, status) {
       }
 
       if (!acc.success) {
-        var relogin = isTelecomAuthError(acc) ? telecomReloginButton(i) : '';
+        var relogin = platform === 'jimeng' ? jimengLoginButton(acc) : (isTelecomAuthError(acc) ? telecomReloginButton(i) : '');
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
           + cardHeaderStatus(btn, acc.name, '<span class="card-status status-error">请求失败</span>') + '</div>'
           + '<div class="card-body"><p class="error-text">' + esc(acc.error||'未知错误') + '</p>' + relogin + '</div>'
@@ -44,6 +44,8 @@ function cardHeaderStatus(button, name, status) {
       }
 
       var cache = acc.cachedAt ? '<span class="cache-time">' + timeAgo(acc.cachedAt) + '</span>' : '';
+
+      if (platform === 'jimeng') return renderJimengCard(i, acc, headerLeft, btn, cache);
 
       if (platform === 'telecomjs') {
         var td = acc.data || {};
@@ -498,7 +500,7 @@ function cardHeaderStatus(button, name, status) {
         return rings;
       }
 
-      if (plat === 'telecomjs') return rings;
+      if (plat === 'telecomjs' || plat === 'jimeng') return rings;
 
       // GLM：与卡片一致的顺序（MCP额度 → 每5小时 → 每周 → 其他）
       var limits = acc.data && acc.data.limits ? acc.data.limits : [];
@@ -546,6 +548,9 @@ function cardHeaderStatus(button, name, status) {
       } else if (platform === 'minimax' || platform === 'stepfun') {
         var mSub = acc.data && acc.data.subscription;
         if (mSub && mSub.expireDate) { expTime = mSub.expireDate + 'T23:59:59'; txt = esc(mSub.expireDate); }
+      } else if (platform === 'jimeng') {
+        expTime = acc.data && acc.data.membershipExpiresAt;
+        if (expTime) txt = esc(jimengTime(expTime));
       } else if (platform === 'zenmux') {
         var zSubExp = acc.data && acc.data.subscription;
         if (zSubExp && zSubExp.expireMs) { expTime = zSubExp.expireMs; txt = esc(zSubExp.expireDate || new Date(expTime).toLocaleDateString('zh-CN')); }
@@ -593,6 +598,9 @@ function cardHeaderStatus(button, name, status) {
         // MiniMax 重置卡徽章与智谱同款(详情发现卡/调度巡检后 updateCard 自动带出;stepfun 无卡恒为空)
         return '<span class="level-badge">' + esc((mSub2 && mSub2.planName) || '无套餐记录') + '</span>' + resetCardBadgeHTML(acc);
       }
+      if (platform === 'jimeng') {
+        return '<span class="level-badge">' + esc(acc.data.membership || '会员信息未提供') + '</span>';
+      }
       if (platform === 'zenmux') {
         var zSubBadge = (acc.data && acc.data.subscription) || null;
         return '<span class="level-badge">' + esc((zSubBadge && zSubBadge.planName) || '无套餐') + '</span>'
@@ -631,7 +639,7 @@ function cardHeaderStatus(button, name, status) {
         var errStatus = '<div class="list-row-status"><span class="card-status status-error">请求失败</span></div>';
         leftBlock = '<div class="list-row-left"><div class="list-row-title">' + pTag + '<h3>' + name + '</h3></div>' + errStatus + '</div>';
         middle = '<div class="list-rings"><div><span class="list-row-error">' + esc(acc.error || '未知错误') + '</span>'
-          + (isTelecomAuthError(acc) ? telecomReloginButton(i) : '') + '</div></div>';
+          + (platform === 'jimeng' ? jimengLoginButton(acc) : (isTelecomAuthError(acc) ? telecomReloginButton(i) : '')) + '</div></div>';
         right = dispatchBadges ? '<div class="list-row-meta">' + dispatchBadges + '</div>' : '';
       } else {
         var mp = getAccMaxPct(acc);
@@ -642,6 +650,10 @@ function cardHeaderStatus(button, name, status) {
         var okStatus = platform === 'telecomjs'
           ? '<div class="list-row-status"><span class="card-status status-ok">余额</span></div>'
           : '<div class="list-row-status"><span class="card-status ' + getStatusClass(mp) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mp) + '</span></div>';
+        if (platform === 'jimeng') {
+          ringsHtml = jimengListSummary(acc.data);
+          okStatus = '<div class="list-row-status">' + jimengStatus(acc.data) + '</div>';
+        }
         if (platform === 'zenmux' && acc.data && acc.data.accountStatus !== 'healthy') {
           var zListDanger = ['abusive', 'suspended', 'banned'].indexOf(acc.data.accountStatus) >= 0;
           okStatus = '<div class="list-row-status"><span class="card-status ' + (zListDanger ? 'status-danger' : 'status-warn') + '">' + esc(zenmuxAccountStatusText(acc.data.accountStatus)) + '</span></div>';
@@ -685,6 +697,7 @@ function cardHeaderStatus(button, name, status) {
         var mPct = (grp.monthly_limit_usd || 0) > 0 ? Math.min(100, ((sub.monthly_usage_usd || 0) / grp.monthly_limit_usd) * 100) : 0;
         return Math.max(dPct, wPct, mPct);
       }
+      if (plat === 'jimeng') return acc.data.credits === 0 ? 100 : -1;
       if (plat === 'telecomjs') return 0;
       var limits = acc.data.limits || [];
       return maxPct(limits.filter(function(l) { return l.unit === 3 || l.unit === 6; }));
@@ -731,7 +744,7 @@ function cardHeaderStatus(button, name, status) {
     }
 
     // 固定顺序的常见平台 + 中转站返回的其他平台。
-    var PLATFORM_ORDER = ['glm', 'yescode', 'sub2api', 'huoli', 'volc', 'telecomjs', 'qwen', 'minimax', 'stepfun', 'zenmux', 'openai', 'anthropic', 'gemini'];
+    var PLATFORM_ORDER = ['glm', 'yescode', 'sub2api', 'huoli', 'volc', 'telecomjs', 'qwen', 'minimax', 'stepfun', 'zenmux', 'jimeng', 'openai', 'anthropic', 'gemini'];
     function renderPlatformFilters(data, relayItems) {
       var box = document.getElementById('platformFilters');
       if (!box) return;
@@ -876,6 +889,9 @@ function cardHeaderStatus(button, name, status) {
     function updateCard(i, acc) {
       var slot = accountSlotIndex(i);
       accountsData[slot] = acc;
+      if (acc.platform === 'jimeng' && _detailIndex === i && document.getElementById('modalOverlay').classList.contains('active')) {
+        renderJimengDetail(i, acc);
+      }
       var old = document.getElementById('card-' + i);
       if (old) {
         var html = _viewMode === 'list' ? renderListRowHTML(i, acc) : renderCardHTML(i, acc);

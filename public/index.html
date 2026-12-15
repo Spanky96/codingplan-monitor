@@ -329,7 +329,7 @@
     .platform-huoli { background: rgba(217,119,6,.16); color: #b45309; border: 1px solid rgba(217,119,6,.3); }
     .platform-sub2api { background: rgba(217,119,6,.16); color: #b45309; border: 1px solid rgba(217,119,6,.3); }
     .platform-volc { background: rgba(13,148,136,.16); color: #0f766e; border: 1px solid rgba(13,148,136,.3); }
-    .platform-volcc { background: rgba(124,58,237,.16); color: #6d28d9; border: 1px solid rgba(124,58,237,.3); }
+    .platform-volcc, .platform-jimeng { background: rgba(124,58,237,.16); color: #6d28d9; border: 1px solid rgba(124,58,237,.3); }
     .platform-telecomjs { background: rgba(225,29,72,.15); color: #be123c; border: 1px solid rgba(225,29,72,.3); }
     .platform-qwen { background: rgba(219,39,119,.15); color: #be185d; border: 1px solid rgba(219,39,119,.3); }
     .platform-minimax { background: rgba(202,138,4,.16); color: #a16207; border: 1px solid rgba(202,138,4,.3); }
@@ -340,7 +340,7 @@
     :root.dark .platform-huoli { background: rgba(251,191,36,.16); color: #fcd34d; border-color: rgba(251,191,36,.3); }
     :root.dark .platform-sub2api { background: rgba(251,191,36,.16); color: #fcd34d; border-color: rgba(251,191,36,.3); }
     :root.dark .platform-volc { background: rgba(45,212,191,.16); color: #5eead4; border-color: rgba(45,212,191,.3); }
-    :root.dark .platform-volcc { background: rgba(167,139,250,.16); color: #c4b5fd; border-color: rgba(167,139,250,.3); }
+    :root.dark .platform-volcc, :root.dark .platform-jimeng { background: rgba(167,139,250,.16); color: #c4b5fd; border-color: rgba(167,139,250,.3); }
     :root.dark .platform-telecomjs { background: rgba(251,113,133,.16); color: #fda4af; border-color: rgba(251,113,133,.3); }
     :root.dark .platform-qwen { background: rgba(244,114,182,.16); color: #f9a8d4; border-color: rgba(244,114,182,.3); }
     :root.dark .platform-minimax { background: rgba(250,204,21,.16); color: #fde047; border-color: rgba(250,204,21,.3); }
@@ -957,17 +957,18 @@
       <div class="modal-body" id="schedulerBody"></div>
     </div>
   </div>
-  <script src="js/app/core.js?v=20261201-session-view"></script>
+  <script src="js/app/core.js?v=20261215-jimeng"></script>
   <script src="js/app/theme.js?v=20261116-comparison"></script>
   <script src="js/app/glm-model.js?v=20261127-waterline"></script>
-  <script src="js/app/platform-helpers.js?v=20261207-relay-weight"></script>
+  <script src="js/app/platform-helpers.js?v=20261215-jimeng"></script>
   <script src="js/app/status.js?v=20261120-tooltip"></script>
   <script src="js/app/relay-subscriptions.js?v=20261207-relay-weight"></script>
   <script src="js/app/relay-import.js?v=20261201-relay-header"></script>
-  <script src="js/app/cards.js?v=20261207-relay-weight"></script>
-  <script src="js/app/detail.js"></script>
+  <script src="js/app/jimeng.js?v=20261215-jimeng"></script>
+  <script src="js/app/cards.js?v=20261215-jimeng"></script>
+  <script src="js/app/detail.js?v=20261215-jimeng"></script>
   <script src="js/app/keys.js"></script>
-  <script src="js/app/accounts.js?v=20261201-relay-subscriptions"></script>
+  <script src="js/app/accounts.js?v=20261215-jimeng"></script>
   <script src="js/app/telecom-login.js?v=20261201-session-view"></script>
   <script src="js/app/modals.js?v=20261201-session-view"></script>
   <script src="js/app/batch-ip.js?v=20261201-session-view"></script>
@@ -977,6 +978,6 @@
   <script src="js/app/account-tokens.js?v=20261201-relay-parity"></script>
   <script src="js/app/relay-chart.js?v=20261201-session-view"></script>
   <script src="js/app/scheduler.js?v=20261201-session-view"></script>
-  <script src="js/app/data.js?v=20261201-relay-parity"></script>
+  <script src="js/app/data.js?v=20261215-jimeng"></script>
 </body>
 </html>

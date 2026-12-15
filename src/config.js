@@ -45,6 +45,10 @@ const config = {
   relaySnapshotToken: process.env.RELAY_SNAPSHOT_TOKEN || '',
   // 与中转站同名环境变量一致，仅服务端使用，授权立即同步调度计划。
   schedulerSyncToken: process.env.SCHEDULER_SYNC_TOKEN || '',
+  // 仅后端访问即梦网桥，使用独立的账号查询凭证。
+  jimengBridgeUrl: (process.env.JIMENG_BRIDGE_URL || '').trim(),
+  jimengUsageToken: (process.env.JIMENG_USAGE_TOKEN || '').trim(),
+  jimengLoginToken: (process.env.JIMENG_LOGIN_TOKEN || '').trim(),
   // ZCode 付费套餐：与 lwsub2api 共用的服务间密钥，不返回前端。
   zcodeBridgeToken: (process.env.ZCODE_BRIDGE_TOKEN || '').trim(),
   zcodeClientVersion: (process.env.ZCODE_CLIENT_VERSION || '3.18.2').trim(),

@@ -38,7 +38,8 @@ function persistUsageCache() {
 // 新鲜缓存(5 分钟内):供 /api/usage 展示用
 function getCached(index) {
     var c = usageCache[index];
-    return (c && Date.now() - c.time < CACHE_TTL) ? c.result : null;
+    var ttl = c && c.result?.platform === 'jimeng' ? 45000 : CACHE_TTL;
+    return (c && Date.now() - c.time < ttl) ? c.result : null;
 }
 // 最近已知(任意时效):供 /api/weights 路由用——宁可略旧,也不要把耗尽账号当默认权重
 function getCachedLastKnown(index) {
@@ -112,7 +113,11 @@ function ensureUsageFetch(account, index, force) {
     }
     // 平台分派在 platforms/index(与 cache 互相引用,故在调用时惰性 require 打破环)
     var platforms = require('./platforms');
-    var p = platforms.fetchAccountUsage(account, index).finally(function() {
+    var p = platforms.fetchAccountUsage(account, index).then(function(result) {
+        // 编辑或移动账号会清空 inflight，旧网桥请求不能覆盖新账号的缓存。
+        if (account.platform === 'jimeng' && usageInflight[index] === p) setCache(index, result);
+        return result;
+    }).finally(function() {
         if (usageInflight[index] === p) delete usageInflight[index];
     });
     usageInflight[index] = p;
@@ -166,7 +171,8 @@ function buildWeightEntries(accounts, includePrivate, nowMs) {
     var codingScores = [];
     for (var i = 0; i < accounts.length; i++) {
         var account = accounts[i];
-        if (!account || (!includePrivate && account.isPublic === false)) continue;
+        // 即梦是视频积分账户，不参与文本套餐的默认权重和容量估算。
+        if (!account || account.platform === 'jimeng' || (!includePrivate && account.isPublic === false)) continue;
         var cached = getCachedLastKnown(i);
         var platform = account.platform || 'glm';
         var score = platform === 'telecomjs' ? null : (cached ? weights.scoreAccount(cached) : null);

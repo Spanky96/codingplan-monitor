@@ -1,7 +1,7 @@
 // 用量查询(秒回:新鲜缓存直接返回,缺失/强刷时先返回旧数据或 loading 骨架并后台抓取)
 var { readAccounts } = require('../accounts');
 var { ensureUsageFetch, getCached, getCachedLastKnown, usageForResponse, accountUsageShell } = require('../cache');
-var { isHiddenFromGuest } = require('../auth');
+var { isHiddenFromGuest, isAuthed } = require('../auth');
 var privacy = require('../privacy');
 var platforms = require('../platforms');
 
@@ -22,7 +22,8 @@ module.exports = function(app) {
             var aliasMap = forceMask ? privacy.buildAliasMap(accounts) : null;
             var mask = function(result, i) {
                 result = withZcodeState(result, accounts[i]);
-                return forceMask ? privacy.maskUsageResult(result, aliasMap[i]) : result;
+                if (forceMask) return privacy.maskUsageResult(result, aliasMap[i]);
+                return result.platform === 'jimeng' && !isAuthed(req) ? privacy.maskUsageResult(result) : result;
             };
             var results = [];
             for (var i = 0; i < accounts.length; i++) {
@@ -68,7 +69,8 @@ module.exports = function(app) {
             var aliasMap = forceMask ? privacy.buildAliasMap(readAccounts()) : null;
             var mask = function(result) {
                 result = withZcodeState(result, account);
-                return forceMask ? privacy.maskUsageResult(result, aliasMap[i]) : result;
+                if (forceMask) return privacy.maskUsageResult(result, aliasMap[i]);
+                return result.platform === 'jimeng' && !isAuthed(req) ? privacy.maskUsageResult(result) : result;
             };
             if (!force) {
                 var c = getCached(i);

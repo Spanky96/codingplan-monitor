@@ -33,6 +33,7 @@ module.exports = function(app) {
     registerKeys(app);
     registerIpWhitelistBatch(app);
     registerTelecomLogin(app);
+    require('./routes/jimeng-login')(app);
     registerAccounts(app);
     require('./routes/zcode')(app);
     registerModelUsage(app);

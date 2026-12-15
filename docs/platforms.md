@@ -14,6 +14,16 @@
 | MiniMax | `cookie`、可选 `group_id` | platform.minimaxi.com 任意请求的完整 Cookie(含 `_token` 登录态);`group_id` 取请求头 `x-group-id`,留空时自动取 Cookie 中的 `minimax_group_id_v2`。套餐名称与到期时间从官方订阅接口解析,消息盒子权益通知兜底;5h 限额 / 周限额(均百分比)与视频赠送 / 视频周赠(均计数)从 `remains_percent` 接口解析;重置卡(完全重置,恢复 5h+周+视频当日)从 `backend/account/reset_card/list` 解析,`use` 接口以 `source_type`+`out_biz_no` 提交、官方按 `out_biz_no` 幂等(重放返回 `REPLAYED` 不二次扣卡) |
 | 阶跃星辰 | `cookie`、可选 `stepfun_webid` | platform.stepfun.com 任意请求的完整 Cookie(建议 Copy as cURL,须含 `Oasis-Token` 双段 JWT 与 `_wafdytokenv1`);`webid` 取请求头 `oasis-webid`,留空时自动取 Cookie 中的 `Oasis-Webid`。抓 Connect RPC 接口:`GetStepPlanStatus`(套餐)、`QueryStepPlanRateLimit`(月度积分限额)、`QueryStepPlanUsages`(今日/曲线用量)、`QueryAccountBalance`(按量余额)、`GetCampaignInviteLink`+`ListCampaignInvites`+`GetCampaignStatus`(邀请活动:详情页展示邀请码/链接复制、邀请进度、邀请记录与奖励账本,已邀满时复制会提醒名额已用完)。access 段仅 30 分钟,过期自动用 refresh 段(~30 天,不轮换)续期并回写 Cookie 中的 `Oasis-Token` 段 |
 | ZenMux | `authorization`(个人账户 `sk-mg-v1-*` Management API Key) | 官方 Platform API:`subscription/detail` 获取套餐、5h/7d Flow 窗口、月度上限、账户状态与到期;`management/usage` 获取今日 Token/请求数及近 7/30 天逐模型曲线。普通 API Key、Subscription API Key、组织 Management Key 均不支持。无法直连时可配置 `ZENMUX_PROXY_URL`(见 [configuration.md](configuration.md)) |
+| 即梦 | 账号名称，可选即梦账号 ID | 在服务端配置官方 CLI 网桥，再按下文添加账号。 |
+
+## 即梦个人账号
+
+1. 将监控服务的 `.env` 中的 `JIMENG_BRIDGE_URL` 设置为容器可达的网桥根地址，`JIMENG_USAGE_TOKEN` 设置为独立的只读凭证。需要管理员从面板发起授权时，再配置独立的 `JIMENG_LOGIN_TOKEN`，否则在网桥主机直接使用官方 CLI 登录。更改配置后重新创建监控容器。
+2. 管理员打开「管理账号」，添加本地账号，站点选择「即梦」，填写显示名称后保存。无需在浏览器中输入 API Key、Cookie 或 CLI 登录凭据。一个网桥只对应一个账号。
+3. 打开详情查看昵称和账号 ID。若要防止网桥切换到另一账号，可编辑卡片填入所需的即梦账号 ID。绑定后，ID 不匹配或网桥未返回 ID 时会停止展示读数。
+4. 首次登录或授权过期时，管理员在卡片或详情点击「去即梦授权」，再点「打开即梦授权页」。在即梦官网完成确认后返回面板，点击「刷新用量」。已有登录态时不会重新发起授权。
+
+面板可见时每分钟更新即梦卡片，服务端缓存 45 秒，手动刷新可跳过缓存。会员到期时间、剩余积分和各批积分到期时间各自独立，网桥未返回的字段显示「未提供」，不据此推算可生成的视频次数。积分为零与未知额度分别显示。即梦账号默认仅管理员可见。即使主动开启公开，访客也不会收到官方昵称、账号 ID 或负责人信息。即梦不参与文本套餐默认权重计算。
 
 ## 控制台免登录直达(管理员)
 

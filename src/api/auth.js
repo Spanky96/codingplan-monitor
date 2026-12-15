@@ -78,7 +78,7 @@ function isAuthed(req) {
 
 // 游客(未登录管理员)不可见 isPublic===false 的账号
 function isHiddenFromGuest(req, account) {
-    return !isAuthed(req) && account.isPublic === false;
+    return !isAuthed(req) && (account.isPublic === false || (account.platform === 'jimeng' && account.isPublic !== true));
 }
 
 

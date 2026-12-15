@@ -247,6 +247,7 @@
         + '<option value="minimax"' + (platform==='minimax'?' selected':'') + '>MiniMax</option>'
         + '<option value="stepfun"' + (platform==='stepfun'?' selected':'') + '>阶跃星辰</option>'
         + '<option value="zenmux"' + (platform==='zenmux'?' selected':'') + '>ZenMux</option>'
+        + '<option value="jimeng"' + (platform==='jimeng'?' selected':'') + '>即梦</option>'
         + '</select></div>'
         + '<div class="form-group"><label class="form-label">账号名称</label><input class="form-input" id="f_name" value="' + esc(a.name||'') + '"></div>'
         + '</div>'
@@ -308,6 +309,10 @@
         + '<div class="form-group"><label class="form-label">Management API Key</label><textarea class="form-input" id="f_zenmux_auth" placeholder="sk-mg-v1-...（必须是个人账户 Management Key，不是 Subscription API Key）">' + esc(a.authorization||'') + '</textarea></div>'
         + '<div style="font-size:11px;color:var(--text-faint);margin:-4px 0 12px">在 ZenMux Platform API 页面创建；用于读取订阅限额和用量统计。</div>'
         + '</div>'
+        + '<div id="f_jimeng_fields" style="display:' + (platform === 'jimeng' ? '' : 'none') + '">'
+        + '<div class="form-group"><label class="form-label">即梦账号 ID（可选）</label><input class="form-input" maxlength="256" id="f_jimeng_id" placeholder="填写后只展示与此 ID 匹配的账号" value="' + esc(a.jimengAccountId || '') + '"></div>'
+        + '<div style="font-size:11px;color:var(--text-faint);margin:-4px 0 12px">读取服务端网桥已登录的即梦账号。只需填写账号名称，无需粘贴密钥或 Cookie。保存后如需登录，请点击卡片上的「去即梦授权」。</div>'
+        + '</div>'
         + '<div class="form-row"><div class="form-group"><label class="form-label">负责人</label><input class="form-input" id="f_person" value="' + esc(a.responsiblePerson||'') + '"></div>'
         + '<div class="form-group"><label class="form-label">电话</label><input class="form-input" id="f_phone" value="' + esc(a.phone||'') + '"></div></div>'
         + '<div class="form-group"><label class="form-label">备注</label><input class="form-input" id="f_notes" value="' + esc(a.notes||'') + '"></div>'
@@ -326,6 +331,8 @@
       document.getElementById('f_minimax_fields').style.display = p === 'minimax' ? '' : 'none';
       document.getElementById('f_stepfun_fields').style.display = p === 'stepfun' ? '' : 'none';
       document.getElementById('f_zenmux_fields').style.display = p === 'zenmux' ? '' : 'none';
+      document.getElementById('f_jimeng_fields').style.display = p === 'jimeng' ? '' : 'none';
+      if (p === 'jimeng') document.getElementById('f_public').checked = false;
     }
 
     // 从 fetch / Node fetch / cURL 文本中提取指定 header 值
@@ -596,6 +603,9 @@
         if (body.cookie && !/Oasis-Token=/.test(body.cookie)) {
           if (!confirm('Cookie 中未检测到 Oasis-Token 登录态，保存后将无法抓取用量。仍要保存吗？')) return;
         }
+      } else if (platform === 'jimeng') {
+        if (!body.name) { alert('账号名称不能为空'); return; }
+        body.jimengAccountId = document.getElementById('f_jimeng_id').value.trim() || undefined;
       } else if (platform === 'zenmux') {
         body.authorization = document.getElementById('f_zenmux_auth').value.trim();
         if (!body.name || !body.authorization) { alert('账号名称和 Management API Key 不能为空'); return; }

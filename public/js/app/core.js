@@ -71,6 +71,7 @@
         if (_detailIndex >= 0 && document.getElementById('modalOverlay').classList.contains('active')) {
           var acc = accAt(_detailIndex);
           if (acc) document.getElementById('modalTitle').textContent = displayName(acc, _detailIndex);
+          if (acc && acc.platform === 'jimeng') renderJimengDetail(_detailIndex, acc);
         }
       });
     })();
@@ -142,6 +143,7 @@
       if (platform === 'minimax') return 'MiniMax';
       if (platform === 'stepfun') return '阶跃星辰';
       if (platform === 'zenmux') return 'ZenMux';
+      if (platform === 'jimeng') return '即梦';
       return '智谱';
     }
     // 团队版 level 翻译：pro→团队标准版, max→团队高级版; 非团队版原样返回
