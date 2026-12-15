@@ -19,7 +19,7 @@ function cardHeaderStatus(button, name, status) {
 
     function renderCardHTML(i, acc) {
       var platform = acc.platform || 'glm';
-      var btn = isAdmin() ? '<button class="card-refresh" id="refresh-' + i + '" onclick="refreshCard(' + i + ')" title="刷新">&#x21bb;</button>' : '';
+      var btn = isAdmin() ? '<button class="card-refresh" id="refresh-' + i + '" onclick="refreshCard(' + i + ')"' + (platform === 'jimeng' ? jimengRefreshAttrs(acc.data) : ' title="刷新"') + '>&#x21bb;</button>' : '';
       var pTag = accountPlatformTagHTML(acc, i);
       var wBadge = weightBadgeHTML(acc.name, i) + (typeof schedulingBadge === 'function' ? schedulingBadge(acc.name) : '');
       var capBadge = capacityBadgeHTML(acc.name);
@@ -43,9 +43,8 @@ function cardHeaderStatus(button, name, status) {
           + '<div class="card-footer"><span></span><button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
       }
 
+      if (platform === 'jimeng') return renderJimengCard(i, acc, headerLeft, btn);
       var cache = acc.cachedAt ? '<span class="cache-time">' + timeAgo(acc.cachedAt) + '</span>' : '';
-
-      if (platform === 'jimeng') return renderJimengCard(i, acc, headerLeft, btn, cache);
 
       if (platform === 'telecomjs') {
         var td = acc.data || {};
@@ -550,7 +549,7 @@ function cardHeaderStatus(button, name, status) {
         if (mSub && mSub.expireDate) { expTime = mSub.expireDate + 'T23:59:59'; txt = esc(mSub.expireDate); }
       } else if (platform === 'jimeng') {
         expTime = acc.data && acc.data.membershipExpiresAt;
-        if (expTime) txt = esc(jimengTime(expTime));
+        if (expTime) txt = esc(jimengTime(expTime).slice(0, 16));
       } else if (platform === 'zenmux') {
         var zSubExp = acc.data && acc.data.subscription;
         if (zSubExp && zSubExp.expireMs) { expTime = zSubExp.expireMs; txt = esc(zSubExp.expireDate || new Date(expTime).toLocaleDateString('zh-CN')); }
@@ -622,7 +621,7 @@ function cardHeaderStatus(button, name, status) {
 
     function renderListRowHTML(i, acc) {
       var platform = acc.platform || 'glm';
-      var refresh = isAdmin() ? '<button class="card-refresh list-row-refresh" id="refresh-' + i + '" onclick="event.stopPropagation(); refreshCard(' + i + ')" title="刷新">&#x21bb;</button>' : '';
+      var refresh = isAdmin() ? '<button class="card-refresh list-row-refresh" id="refresh-' + i + '" onclick="event.stopPropagation(); refreshCard(' + i + ')"' + (platform === 'jimeng' ? jimengRefreshAttrs(acc.data) : ' title="刷新"') + '>&#x21bb;</button>' : '';
       var pTag = accountPlatformTagHTML(acc, i);
       var name = esc(displayName(acc, i));
       var dispatchBadges = weightBadgeHTML(acc.name, i) + capacityBadgeHTML(acc.name)
@@ -651,7 +650,7 @@ function cardHeaderStatus(button, name, status) {
           ? '<div class="list-row-status"><span class="card-status status-ok">余额</span></div>'
           : '<div class="list-row-status"><span class="card-status ' + getStatusClass(mp) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mp) + '</span></div>';
         if (platform === 'jimeng') {
-          ringsHtml = jimengListSummary(acc.data);
+          ringsHtml = jimengMeters(acc.data);
           okStatus = '<div class="list-row-status">' + jimengStatus(acc.data) + '</div>';
         }
         if (platform === 'zenmux' && acc.data && acc.data.accountStatus !== 'healthy') {
@@ -660,7 +659,7 @@ function cardHeaderStatus(button, name, status) {
         }
         leftBlock = '<div class="list-row-left"><div class="list-row-title">' + pTag + '<h3>' + name + '</h3></div>' + okStatus + '</div>';
         middle = '<div class="list-rings">' + ringsHtml + '</div>';
-        var cache = acc.cachedAt ? '<span class="cache-time">' + timeAgo(acc.cachedAt) + '</span>' : '';
+        var cache = platform !== 'jimeng' && acc.cachedAt ? '<span class="cache-time">' + timeAgo(acc.cachedAt) + '</span>' : '';
         var expireHtml = getListExpireHtml(i, acc);
         right = '<div class="list-row-meta">' + dispatchBadges + getListBadges(acc) + cache + '</div>'
           + (expireHtml ? '<div class="list-row-meta">' + expireHtml + '</div>' : '');

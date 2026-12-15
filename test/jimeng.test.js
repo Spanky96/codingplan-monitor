@@ -208,3 +208,62 @@ test('Jimeng login requires admin, configured account and logged-out CLI, sends 
         loginStatus = 200; status = 200; body = response;
     }
 });
+
+test('Jimeng uses the tightest cumulative expiry for the pace marker and compares observed use over the same period', () => {
+    const now = Date.parse('2026-12-15T04:00:00Z');
+    const ui = vm.createContext({ esc: s => String(s), isAdmin: () => true });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/app/jimeng.js'), 'utf8'), ui);
+    const data = {
+        credits: 3900, todayDate: '2026-12-15', todaySince: '2026-12-14T16:00:00Z',
+        updatedAt: '2026-12-15T04:00:00Z', todayUsed: 100,
+        creditExpirations: [
+            { expiresAt: '2026-12-18T16:00:00Z', credits: 3750 },
+            { expiresAt: '2026-12-16T16:00:00Z', credits: 100 },
+            { expiresAt: '2026-12-14T16:00:00Z', credits: 10000 },
+            { expiresAt: '2026-12-16T16:00:00Z', credits: 50 }
+        ]
+    };
+    const today = ui.jimengToday(data, now);
+    const pace = ui.jimengPace(data, now, today);
+    assert.equal(pace.nextCredits, 150);
+    assert.equal(pace.target, 1000);
+    assert.equal(pace.markerPct, 50);
+    assert.equal(pace.actualPct, 10);
+    assert.equal(pace.label, '建议加快');
+    assert.match(ui.jimengBalance(data, today), /jm-used" style="width:2.5%/);
+    assert.match(ui.jimengExpiry(pace, today, now), /12-17 00:00/);
+    assert.equal(ui.jimengPace(data, now, { ...today, used: 550 }).label, '节奏适中');
+    const ahead = ui.jimengPace(data, now, { ...today, used: 5000 });
+    assert.equal(ahead.label, '可适当收紧');
+    assert.equal(ahead.actualPct, 100);
+    assert.equal(ui.jimengPace(data, now, { ...today, since: now - 60000 }).label, '观察中');
+    assert.equal(ui.jimengToday(data, Date.parse('2026-12-15T16:00:00Z')), null);
+    assert.equal(ui.jimengToday({ ...data, todayUsed: null }, now), null);
+    assert.equal(ui.jimengPace({ credits: 0 }, now, today), null);
+    assert.doesNotMatch(ui.jimengBalance({ credits: null }, null), /NaN|Infinity|width:|今日约用 0/);
+});
+
+test('Jimeng refresh reports Beijing time on hover, preserving guest permissions and incomplete readings', () => {
+    const ui = vm.createContext({
+        API_PREFIX: '', document: { getElementById: () => null, querySelectorAll: () => [] }, _viewMode: 'block',
+        isAdmin: () => true, displayName: a => a.name, esc: value => String(value),
+        weightBadgeHTML: () => '', capacityBadgeHTML: () => '', accountTokenBadgeHTML: () => '',
+        timeAgo: () => '刚刚', getStatusClass: () => '', getStatusText: () => '', quotaStatusAttrs: () => ''
+    });
+    for (const file of ['platform-helpers', 'jimeng', 'cards']) {
+        vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/app', file + '.js'), 'utf8'), ui);
+    }
+    const item = { ...account, success: true, cachedAt: Date.now(), data: jimeng.parseJimengAccount(response) };
+    for (const render of [ui.renderCardHTML, ui.renderListRowHTML]) {
+        ui.isAdmin = () => true;
+        const html = render(0, item);
+        assert.match(html, /card-refresh[^>]*data-tooltip="[^"]*上次刷新 2026-12-14 18:20:00/);
+        assert.match(html, /今日待统计/);
+        assert.doesNotMatch(html, /数据时间|刚刚|NaN|Infinity/);
+        ui.isAdmin = () => false;
+        const guest = render(0, item);
+        assert.doesNotMatch(guest, /card-refresh|refreshCard\(/);
+        assert.match(guest, /已同步/);
+        assert.match(guest, /data-tooltip="上次刷新/);
+    }
+});

@@ -10,6 +10,8 @@ npm-debug.log
 accounts.json
 *.relay-subscriptions.json
 *.relay-subscriptions.json.*.tmp
+*.jimeng-day.json
+*.jimeng-day.json.*.tmp
 scheduler-state.json
 scheduler-state.json.tmp
 usage-cache.json

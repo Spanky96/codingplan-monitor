@@ -7,6 +7,9 @@ var { readAccounts } = require('./accounts');
 var telecomjs = require('../telecomjs');
 var weights = require('../weights');
 
+const { createJimengTracker, shanghaiDate } = require('./jimeng-day');
+const jimengDay = createJimengTracker(config.accountsFile + '.jimeng-day.json');
+
 var CACHE_TTL = 5 * 60 * 1000;
 var CACHE_FILE = process.env.USAGE_CACHE_FILE
     ? path.resolve(process.env.USAGE_CACHE_FILE)
@@ -38,7 +41,10 @@ function persistUsageCache() {
 // 新鲜缓存(5 分钟内):供 /api/usage 展示用
 function getCached(index) {
     var c = usageCache[index];
-    var ttl = c && c.result?.platform === 'jimeng' ? 45000 : CACHE_TTL;
+    const jimeng = c?.result?.platform === 'jimeng';
+    if (jimeng && c.result.success && (!c.result.data?.todayDate ||
+        shanghaiDate(c.time) !== shanghaiDate(Date.now()))) return null;
+    var ttl = jimeng ? 45000 : CACHE_TTL;
     return (c && Date.now() - c.time < ttl) ? c.result : null;
 }
 // 最近已知(任意时效):供 /api/weights 路由用——宁可略旧,也不要把耗尽账号当默认权重
@@ -115,7 +121,10 @@ function ensureUsageFetch(account, index, force) {
     var platforms = require('./platforms');
     var p = platforms.fetchAccountUsage(account, index).then(function(result) {
         // 编辑或移动账号会清空 inflight，旧网桥请求不能覆盖新账号的缓存。
-        if (account.platform === 'jimeng' && usageInflight[index] === p) setCache(index, result);
+        if (account.platform === 'jimeng' && usageInflight[index] === p) {
+            if (result.success) Object.assign(result.data, jimengDay(result.data, getCachedLastKnown(index)));
+            setCache(index, result);
+        }
         return result;
     }).finally(function() {
         if (usageInflight[index] === p) delete usageInflight[index];
@@ -145,6 +154,13 @@ function usageForResponse(result) {
         return Object.assign({}, result, {
             resetRecommendation: weights.getGLMResetRecommendation(result) || undefined
         });
+    }
+    if (result.platform === 'jimeng' && result.success) {
+        // A pending card may use yesterday's balance during the first refresh after midnight.
+        const todayDate = shanghaiDate(Date.now());
+        if (result.data?.todayDate !== todayDate) {
+            return { ...result, data: { ...result.data, todayDate, todayUsed: null, todaySince: null } };
+        }
     }
     if (result.platform !== 'telecomjs') return result;
     var safe = Object.assign({}, result);

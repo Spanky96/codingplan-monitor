@@ -77,7 +77,7 @@ function startMidnightSampling() {
         await Promise.all([0, 1].map(async () => {
             while (next < accounts.length) {
                 const i = next++, a = accounts[i];
-                if ((a.platform || 'glm') === 'glm' && !paid.has(a.name)) {
+                if (a.platform === 'jimeng' || ((a.platform || 'glm') === 'glm' && !paid.has(a.name))) {
                     await ensureUsageFetch(a, i, true).catch(() => {});
                 }
             }

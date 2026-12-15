@@ -428,6 +428,32 @@
     .theo-marker { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--accent); border-radius: 1px; transform: translateX(-1px); pointer-events: none; box-shadow: 0 0 6px var(--accent-glow); }
     .tension-row { display: flex; justify-content: space-between; margin-top: 5px; font-size: 11px; }
 
+    /* 即梦：余额与当日消耗共用一条轨道，消耗节奏沿用理论水位线。 */
+    .jm-meters { display: grid; width: 100%; min-width: 0; gap: 16px; font-variant-numeric: tabular-nums; }
+    .jm-meters .limit-label, .jm-meters .tension-row { align-items: baseline; flex-wrap: wrap; gap: 3px 8px; }
+    .jm-meters .limit-value { margin-left: 3px; white-space: nowrap; }
+    .jm-meters [tabindex]:focus-visible { outline: 2px solid var(--accent-soft-bd); outline-offset: 3px; border-radius: 5px; }
+    .jm-balance .limit-value { font-size: 21px; font-weight: 700; letter-spacing: -.03em; line-height: 1.2; }
+    .jm-today { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-soft); }
+    .jm-today::before, .jm-used { background: repeating-linear-gradient(125deg, var(--accent) 0 2px, var(--accent-soft) 2px 5px); }
+    .jm-today::before { content: ''; width: 12px; height: 8px; border-radius: 2px; }
+    .jm-track { display: flex; height: 9px; border-radius: 4px; }
+    .jm-track i { min-width: 2px; }
+    .jm-available { background: var(--accent-grad); }
+    .jm-expiry { --pace: var(--text-soft); }
+    .jm-expiry .limit-label, .jm-expiry .tension-row { color: var(--text-soft); }
+    .jm-expiry time { font-size: 12px; }
+    .jm-expiry .tension-row { margin-top: 6px; font-size: 12px; }
+    .jm-expiry .tension-row b { color: var(--pace); font-weight: 600; }
+    .jm-slow { --pace: var(--warn); }
+    .jm-fast { --pace: var(--danger); }
+    .jm-steady { --pace: var(--ok); }
+    .jm-meter { height: 8px; }
+    .jm-meter i { display: block; background: var(--pace); height: 100%; border-radius: inherit; }
+    .jm-expiry .theo-marker { box-shadow: 0 0 0 1px var(--glass-strong); }
+    .list-rings .jm-meters { grid-template-columns: repeat(auto-fit, minmax(min(100%, 258px), 1fr)); align-items: center; gap: 12px 24px; }
+    .list-rings .jm-balance .limit-value { font-size: 17px; }
+
     .card-footer { padding: 9px 16px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; font-size: 12px; background: rgba(255,255,255,.14); }
     :root.dark .card-footer { background: rgba(255,255,255,.03); }
     :root.claude .card-footer { background: rgba(199,177,138,.14); }
@@ -964,8 +990,8 @@
   <script src="js/app/status.js?v=20261120-tooltip"></script>
   <script src="js/app/relay-subscriptions.js?v=20261207-relay-weight"></script>
   <script src="js/app/relay-import.js?v=20261201-relay-header"></script>
-  <script src="js/app/jimeng.js?v=20261215-jimeng"></script>
-  <script src="js/app/cards.js?v=20261215-jimeng"></script>
+  <script src="js/app/jimeng.js?v=20261215-jimeng-pace"></script>
+  <script src="js/app/cards.js?v=20261215-jimeng-pace"></script>
   <script src="js/app/detail.js?v=20261215-jimeng"></script>
   <script src="js/app/keys.js"></script>
   <script src="js/app/accounts.js?v=20261215-jimeng"></script>
