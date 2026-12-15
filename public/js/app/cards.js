@@ -650,7 +650,7 @@ function cardHeaderStatus(button, name, status) {
           ? '<div class="list-row-status"><span class="card-status status-ok">余额</span></div>'
           : '<div class="list-row-status"><span class="card-status ' + getStatusClass(mp) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mp) + '</span></div>';
         if (platform === 'jimeng') {
-          ringsHtml = jimengMeters(acc.data);
+          ringsHtml = jimengMeters(acc.data, true);
           okStatus = '<div class="list-row-status">' + jimengStatus(acc.data) + '</div>';
         }
         if (platform === 'zenmux' && acc.data && acc.data.accountStatus !== 'healthy') {

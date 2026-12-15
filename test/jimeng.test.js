@@ -209,38 +209,86 @@ test('Jimeng login requires admin, configured account and logged-out CLI, sends 
     }
 });
 
-test('Jimeng uses the tightest cumulative expiry for the pace marker and compares observed use over the same period', () => {
-    const now = Date.parse('2026-12-15T04:00:00Z');
-    const ui = vm.createContext({ esc: s => String(s), isAdmin: () => true });
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/app/jimeng.js'), 'utf8'), ui);
+function batchUI(now) {
+    const modal = {};
+    const ui = vm.createContext({
+        API_PREFIX: '', document: { getElementById: () => modal, querySelectorAll: () => [] }, _viewMode: 'block',
+        isAdmin: () => true, _privacyMode: true, displayName: a => a.name, esc: String,
+        EXHAUSTED_PCT: 99.9, getColorClass: () => 'fill-green', accountTokenBadgeHTML: () => ''
+    });
+    for (const f of ['glm-model', 'platform-helpers', 'jimeng', 'cards']) {
+        vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/app', f + '.js'), 'utf8'), ui);
+    }
+    vm.runInContext('Date.now = () => ' + now, ui);
+    return { ui, modal };
+}
+
+test('Jimeng renders one standard five-segment bar per grant and leaves later unused points blank', () => {
+    const now = Date.parse('2026-12-15T06:31:14Z');
+    const { ui, modal } = batchUI(now);
+    const since = '2026-12-15T05:31:14Z';
     const data = {
-        credits: 3900, todayDate: '2026-12-15', todaySince: '2026-12-14T16:00:00Z',
-        updatedAt: '2026-12-15T04:00:00Z', todayUsed: 100,
-        creditExpirations: [
-            { expiresAt: '2026-12-18T16:00:00Z', credits: 3750 },
-            { expiresAt: '2026-12-16T16:00:00Z', credits: 100 },
-            { expiresAt: '2026-12-14T16:00:00Z', credits: 10000 },
-            { expiresAt: '2026-12-16T16:00:00Z', credits: 50 }
+        credits: 92834, todayDate: '2026-12-15', todaySince: since, updatedAt: new Date(now).toISOString(),
+        todayUsed: 3552, membership: 'ultra',
+        creditBatches: [
+            { expiresAt: '2026-12-30T03:13:57Z', credits: 54600, todayUsed: 0, total: 54600, source: 'ultra', todaySince: since },
+            { expiresAt: '2026-12-28T03:13:13Z', credits: 38234, todayUsed: 3552, total: 54600, source: 'ultra', todaySince: since }
         ]
     };
     const today = ui.jimengToday(data, now);
-    const pace = ui.jimengPace(data, now, today);
-    assert.equal(pace.nextCredits, 150);
-    assert.equal(pace.target, 1000);
-    assert.equal(pace.markerPct, 50);
-    assert.equal(pace.actualPct, 10);
-    assert.equal(pace.label, '建议加快');
-    assert.match(ui.jimengBalance(data, today), /jm-used" style="width:2.5%/);
-    assert.match(ui.jimengExpiry(pace, today, now), /12-17 00:00/);
-    assert.equal(ui.jimengPace(data, now, { ...today, used: 550 }).label, '节奏适中');
-    const ahead = ui.jimengPace(data, now, { ...today, used: 5000 });
-    assert.equal(ahead.label, '可适当收紧');
-    assert.equal(ahead.actualPct, 100);
-    assert.equal(ui.jimengPace(data, now, { ...today, since: now - 60000 }).label, '观察中');
-    assert.equal(ui.jimengToday(data, Date.parse('2026-12-15T16:00:00Z')), null);
-    assert.equal(ui.jimengToday({ ...data, todayUsed: null }, now), null);
-    assert.equal(ui.jimengPace({ credits: 0 }, now, today), null);
-    assert.doesNotMatch(ui.jimengBalance({ credits: null }, null), /NaN|Infinity|width:|今日约用 0/);
+    const rows = ui.jimengRows(data, now, today);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].used, 16366);
+    assert.equal(rows[0].today.from, 100 * (16366 - 3552) / 54600);
+    assert.equal(rows[0].today.to, 100 * 16366 / 54600);
+    assert.ok(rows[0].theoPct > rows[0].today.from && rows[0].theoPct < rows[0].today.to);
+    assert.equal(rows[1].pct, 0);
+    assert.equal(rows[1].theoPct, -1);
+    const card = ui.renderJimengCard(0, { success: true, platform: 'jimeng', data }, '', '');
+    assert.equal((card.match(/class="limit-bar-seg"/g) || []).length, 2);
+    assert.equal((card.match(/class="seg"/g) || []).length, 10);
+    assert.match(card, /已用 16,366 \/ 54,600/);
+    assert.match(card, /已用 0 \/ 54,600/);
+    assert.match(card, /92,834 积分/);
+    assert.match(card, /今日 \+3,552/);
+    assert.match(card, /seg-past/);
+    assert.match(card, /seg-charge/);
+    assert.doesNotMatch(card, /jm-available|jm-meter"|NaN|Infinity/);
+    const later = ui.jimengBatchHTML(rows[1], now);
+    assert.doesNotMatch(later, /seg-past|seg-charge|theo-marker/);
+    assert.equal((later.match(/width:0%/g) || []).length, 5);
+    const list = ui.jimengMeters(data, true);
+    assert.equal((list.match(/class="ring-item/g) || []).length, 2);
+    assert.equal((list.match(/class="ring-fill/g) || []).length, 1);
+    ui.renderJimengDetail(0, { success: true, data });
+    assert.match(modal.innerHTML, /2026-12-28 11:13:13/);
+    assert.match(modal.innerHTML, /按 Ultra 月额估算/);
+    assert.doesNotMatch(modal.innerHTML, /数据时间/);
+    const next = Date.parse('2026-12-15T16:00:00Z');
+    assert.equal(ui.jimengToday(data, next), null);
+    const stale = ui.jimengRows(data, next, null)[0];
+    assert.equal(stale.today.from, stale.today.to);
+    assert.equal(stale.dayText, '今日待统计');
+});
+
+test('Jimeng allocates only the target in expiry order and preserves independently observed consumption', () => {
+    const now = Date.parse('2026-12-15T04:00:00Z');
+    const { ui } = batchUI(now);
+    const data = { creditBatches: [
+        { expiresAt: '2026-12-14T16:00:00Z', credits: 10000, total: 10000, todayUsed: 3 },
+        { expiresAt: '2026-12-16T16:00:00Z', credits: 100, total: 300, todayUsed: 50 },
+        { expiresAt: '2026-12-18T16:00:00Z', credits: 3750, total: 4000, todayUsed: 100 }
+    ] };
+    const today = { since: Date.parse('2026-12-14T16:00:00Z'), end: now, used: 150 };
+    const rows = ui.jimengRows(data, now, today);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].theoPct, 100);
+    assert.equal(rows[0].today.from, 50);
+    assert.equal(rows[1].theoPct, 12.5);
+    assert.equal(rows[1].today.from, 3.75);
+    assert.equal(rows[1].today.to, 6.25);
+    assert.equal(rows[1].label, '建议加快');
+    assert.doesNotMatch(ui.jimengMeters({ credits: null, creditBatches: [] }), /NaN|Infinity|width:|今日约用 0/);
 });
 
 test('Jimeng refresh reports Beijing time on hover, preserving guest permissions and incomplete readings', () => {

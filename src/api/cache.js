@@ -42,7 +42,7 @@ function persistUsageCache() {
 function getCached(index) {
     var c = usageCache[index];
     const jimeng = c?.result?.platform === 'jimeng';
-    if (jimeng && c.result.success && (!c.result.data?.todayDate ||
+    if (jimeng && c.result.success && (!c.result.data?.todayDate || !Array.isArray(c.result.data.creditBatches) ||
         shanghaiDate(c.time) !== shanghaiDate(Date.now()))) return null;
     var ttl = jimeng ? 45000 : CACHE_TTL;
     return (c && Date.now() - c.time < ttl) ? c.result : null;
@@ -159,7 +159,10 @@ function usageForResponse(result) {
         // A pending card may use yesterday's balance during the first refresh after midnight.
         const todayDate = shanghaiDate(Date.now());
         if (result.data?.todayDate !== todayDate) {
-            return { ...result, data: { ...result.data, todayDate, todayUsed: null, todaySince: null } };
+            const batches = result.data?.creditBatches;
+            const creditBatches = Array.isArray(batches) ? batches.map(batch =>
+                ({ ...batch, todayUsed: null, todaySince: null })) : [];
+            return { ...result, data: { ...result.data, todayDate, todayUsed: null, todaySince: null, creditBatches } };
         }
     }
     if (result.platform !== 'telecomjs') return result;

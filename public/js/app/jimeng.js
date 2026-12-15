@@ -1,4 +1,4 @@
-// 即梦积分没有固定的套餐总量。实色和斜纹分别表示当前余额和今日观测消耗。
+// 画布 CLI 提供各批积分余额与到期时间，原始额度按会员月额或观测记录估算。
 function jimengCredits(value) {
   return Number.isFinite(value) ? value.toLocaleString('zh-CN') + ' 积分' : '未提供';
 }
@@ -37,90 +37,109 @@ function jimengToday(data, now) {
   return { used: data.todayUsed, since: since, end: end };
 }
 
-// 从开始观测时的余额出发，每个截止时间之前都要用完累计到期量。
-// 取其中要求最高的速度，避免遗漏紧接着到期的大额批次。
-function jimengPace(data, now, today) {
-  var batches = (data.creditExpirations || []).filter(function(b) {
-    return b.credits > 0 && Date.parse(b.expiresAt) > now;
-  }).sort(function(a, b) { return Date.parse(a.expiresAt) - Date.parse(b.expiresAt); });
-  if (!batches.length || data.credits === 0) return null;
-  var day = 86400000, start = today ? today.since : now, elapsed = today ? today.end - start : 0;
-  var used = today ? today.used : 0, first = batches[0].expiresAt, nextCredits = 0;
-  var due = 0, rate = 0, horizon = 0;
+// 以今日首条读数为起点，把截至各到期日必须用掉的积分排成一条时间线。
+// 只按先到期顺序分配目标水位，实际消耗由每批余额独立计算。
+function jimengPace(batches, today) {
+  if (!today || today.end <= today.since) return null;
+  var opening = 0, rate = 0;
   batches.forEach(function(b) {
-    if (b.expiresAt === first) nextCredits += b.credits;
-    due += b.credits;
-    var span = Date.parse(b.expiresAt) - start;
-    if ((due + used) / span > rate) {
-      rate = (due + used) / span;
-      horizon = span;
-    }
+    var span = Date.parse(b.expiresAt) - today.since;
+    opening += b.credits + (b.todayUsed || 0);
+    if (span > 0) rate = Math.max(rate, opening / span);
   });
-  var expected = rate * elapsed, scale = Math.max(rate * Math.min(day, horizon), used);
-  var label = '观察中', tone = 'muted';
-  if (today && elapsed >= Math.min(15 * 60000, horizon / 10)) {
-    if (used < expected * 0.8) { label = '建议加快'; tone = 'slow'; }
-    else if (used > expected * 1.2) { label = '可适当收紧'; tone = 'fast'; }
-    else { label = '节奏适中'; tone = 'steady'; }
+  return { expected: rate * (today.end - today.since), daily: Math.ceil(rate * 86400000) };
+}
+
+function jimengNum(n) {
+  return Number.isFinite(n) ? n.toLocaleString('zh-CN') : '—';
+}
+
+function jimengSummary(data, today) {
+  return '<div class="limit-label jm-summary"><span class="limit-name">可用 <span class="limit-value">'
+    + jimengCredits(data.credits) + '</span></span><span class="limit-name">'
+    + (today ? '今日约用 ' + jimengNum(today.used) : '今日待统计') + '</span></div>';
+}
+
+function jimengRows(data, now, today) {
+  var source = data.creditBatches && data.creditBatches.length ? data.creditBatches : data.creditExpirations || [];
+  var batches = source.filter(function(b) {
+    return Date.parse(b.expiresAt) > now && Number.isFinite(b.credits) && b.credits >= 0;
+  }).sort(function(a, b) { return Date.parse(a.expiresAt) - Date.parse(b.expiresAt); });
+  var pace = jimengPace(batches, today), prior = 0;
+  return batches.map(function(b) {
+    var known = Number.isFinite(b.total) && b.total > 0 && b.total >= b.credits;
+    var used = known ? b.total - b.credits : null;
+    var pct = known ? 100 * used / b.total : null;
+    var daily = today && Number.isFinite(b.todayUsed) && b.todayUsed >= 0 ? b.todayUsed : null;
+    var delta = !known || daily == null ? 0 : Math.min(used, daily);
+    var from = known ? 100 * (used - delta) / b.total : null;
+    var opening = b.credits + (daily || 0);
+    var expected = pace ? Math.min(opening, Math.max(0, pace.expected - prior)) : 0;
+    prior += opening;
+    var marker = known && expected > 0 && daily != null ? Math.min(100, from + 100 * expected / b.total) : -1;
+    var stamp = jimengTime(b.expiresAt), short = stamp.slice(5, 10).replace('-', '/');
+    var estimate = b.source === 'ultra' ? '按 Ultra 月额估算' : '按已观测到的最高余额估算';
+    var label = '', color = 'var(--text-mute)';
+    if (known && !b.credits) { label = '已用完'; color = 'var(--exh)'; }
+    else if (daily == null) label = '待统计';
+    else if (!expected && !used) label = b.source === 'ultra' ? '待使用' : '暂无消耗';
+    else if (marker >= 0 && today.end - today.since >= 900000) {
+      if (daily < expected * 0.8) { label = '建议加快'; color = 'var(--ok)'; }
+      else if (daily > expected * 1.2) { label = '偏快'; color = 'var(--warn)'; }
+      else label = '正常';
+    }
+    var dayText = daily == null ? '今日待统计' : '今日 +' + jimengNum(daily);
+    var tip = stamp + ' 到期（北京时间）\n剩余 ' + jimengCredits(b.credits);
+    if (known) tip += '，已用 ' + jimengNum(used) + ' / ' + jimengNum(b.total) + '（' + estimate + '）。';
+    if (daily != null) tip += '\n今日 ' + jimengTime(b.todaySince || data.todaySince).slice(11, 16) + ' 起约用 ' + jimengCredits(daily) + '，已计入累计用量。';
+    if (marker >= 0) tip += '\n目标水位 ' + marker.toFixed(1) + '%，按到期顺序估算，建议日均约用 ' + jimengCredits(pace.daily) + '。';
+    return { short: short, time: stamp.slice(11, 16), stamp: stamp, expiresAt: b.expiresAt,
+      total: b.total, used: used, credits: b.credits, pct: pct, dayText: dayText, estimate: estimate,
+      label: label, color: color, tip: tip, theoPct: marker,
+      today: known ? { from: from, to: pct, tip: tip + '\n斜纹为此前已用，实色为今日新增，空白为剩余。' } : null };
+  });
+}
+
+function jimengBatchHTML(row, now) {
+  var title = row.short + '<span class="jm-clock"> ' + row.time + '</span> 到期';
+  var expiry = Date.parse(row.expiresAt) - now < 86400000 ? 'expire-danger' : 'limit-name';
+  if (row.pct == null) {
+    return '<div class="limit-row"><div class="limit-label"><span class="' + expiry + '">' + title
+      + '</span><span class="limit-value">剩余 ' + jimengCredits(row.credits) + '</span></div></div>';
   }
-  var hourly = horizon < day;
-  return {
-    expiresAt: first, nextCredits: nextCredits, expected: Math.round(expected),
-    target: Math.ceil(rate * (hourly ? 3600000 : day)), unit: hourly ? '小时' : '天',
-    actualPct: used / scale * 100, markerPct: expected / scale * 100, tone: tone, label: label
-  };
+  var pct = +row.pct.toFixed(1) + '%';
+  return '<div class="limit-row"><div class="limit-label"><span class="' + expiry + '">' + title + '</span>'
+    + '<span class="limit-value">已用 ' + jimengNum(row.used) + ' / ' + jimengNum(row.total) + '</span></div>'
+    + renderSegmentedUsageBar(row.pct, GLM_BAR_SEGMENTS, { today: row.today, charge: true, theoPct: row.theoPct })
+    + '<div class="tension-row"><span><span style="color:' + row.color + ';font-weight:500">' + (row.label ? row.label + ' · ' : '')
+    + '</span>剩余 ' + jimengNum(row.credits) + '</span><span>已用 ' + pct + ' · ' + row.dayText + '</span></div></div>';
 }
 
-function jimengBalance(data, today) {
-  var known = Number.isFinite(data.credits), used = today ? today.used : 0;
-  var total = known ? data.credits + used : 0;
-  var tip = today ? '从北京时间 ' + jimengTime(data.todaySince).slice(11, 16) + ' 起，按积分余额变化估算，已扣除可识别的自然到期。'
-    : '等待今日的两次有效余额记录，按北京时间每日重新统计。';
-  var legend = '实色为可用余额，斜纹为今日估算消耗。\n' + tip;
-  return '<div class="jm-balance" tabindex="0"' + jimengTip(legend) + '>'
-    + '<div class="limit-label"><span class="limit-name">可用积分 <b class="limit-value">'
-    + (known ? data.credits.toLocaleString('zh-CN') : '未提供') + '</b></span>'
-    + '<span class="jm-today">' + (today ? '今日约用 ' + used.toLocaleString('zh-CN') : '今日待统计') + '</span></div>'
-    + '<div class="limit-bar jm-track" role="img" aria-label="可用 ' + jimengCredits(data.credits) + '，'
-    + (today ? '今日估算消耗 ' + jimengCredits(used) : '今日待统计') + '">'
-    + (total && data.credits ? '<i class="jm-available" style="width:' + (100 * data.credits / total) + '%"></i>' : '')
-    + (total && used ? '<i class="jm-used" style="width:' + (100 * used / total) + '%"></i>' : '')
-    + '</div></div>';
-}
-
-function jimengExpiry(pace, today, now) {
-  if (!pace) return '<div class="limit-label"><span class="limit-name">最近到期</span><span class="limit-name">暂无到期积分</span></div>';
-  var stamp = jimengTime(pace.expiresAt), left = Date.parse(pace.expiresAt) - now;
-  var time = stamp.slice(0, 4) === jimengTime(now).slice(0, 4) ? stamp.slice(5, 16) : stamp.slice(0, 16);
-  var leftText = left < 3600000 ? '不足 1 小时' : left < 86400000
-    ? '约 ' + Math.floor(left / 3600000) + ' 小时' : '约 ' + Math.round(left / 86400000) + ' 天';
-  var hint = jimengCredits(pace.nextCredits) + ' 将于北京时间 ' + stamp + ' 到期，剩余' + leftText + '。\n'
-    + '按各批次到期时间估算均衡用量。' + (today ? '实色为今日估算消耗，竖线为当前进度目标 ' + jimengCredits(pace.expected) + '。'
-      : '有足够记录后显示今日消耗与目标水位。');
-  return '<div class="jm-expiry jm-' + pace.tone + '" tabindex="0"' + jimengTip(hint) + '>'
-    + '<div class="limit-label"><span class="limit-name">最近到期 <b class="limit-value">' + jimengCredits(pace.nextCredits) + '</b></span>'
-    + '<time class="' + (left < 86400000 ? 'expire-danger' : '') + '">' + time + '</time></div>'
-    + '<div class="limit-bar-wrap"><div class="limit-bar jm-meter"><i style="width:' + pace.actualPct + '%"></i></div>'
-    + (today ? '<i class="theo-marker" style="left:' + pace.markerPct + '%"></i>' : '') + '</div>'
-    + '<div class="tension-row"><span>均衡用量 ' + jimengCredits(pace.target) + '/' + pace.unit + '</span>'
-    + '<b>' + pace.label + '</b></div></div>';
-}
-
-function jimengMeters(data) {
-  var now = Date.now(), today = jimengToday(data, now);
-  return '<div class="jm-meters">' + jimengBalance(data, today)
-    + jimengExpiry(jimengPace(data, now, today), today, now) + '</div>';
+function jimengMeters(data, list) {
+  var now = Date.now(), today = jimengToday(data, now), rows = jimengRows(data, now, today);
+  var summary = jimengSummary(data, today);
+  if (!rows.length) return summary;
+  if (list && rows.every(function(row) { return row.pct != null; })) {
+    return rows.map(function(row) {
+      return renderRing({ label: row.short + ' 到期', pct: +row.pct.toFixed(1), exactPercent: true,
+        segments: GLM_BAR_SEGMENTS, theoPct: row.theoPct, today: row.today, title: row.tip,
+        value: row.used + '/' + row.total, caption: row.dayText });
+    }).join('') + '<div class="jm-list-summary">' + summary + '</div>';
+  }
+  return '<div class="jm-meters">' + summary + rows.map(function(row) { return jimengBatchHTML(row, now); }).join('') + '</div>';
 }
 
 function renderJimengCard(index, acc, headerLeft, btn) {
   var data = acc.data;
+  var estimate = (data.creditBatches || []).length ? '<span class="cache-time">'
+    + (data.creditBatches.every(function(b) { return b.source === 'ultra'; }) ? '按月度额度估算' : '总额为估算值') + '</span>' : '';
   var expiresSoon = data.membershipExpiresAt && Date.parse(data.membershipExpiresAt) - Date.now() <= 10 * 86400000;
   return '<div class="card" id="card-' + index + '"><div class="card-header">' + headerLeft
     + cardHeaderStatus(btn, acc.name, jimengStatus(data)) + '</div><div class="card-body">'
     + jimengMeters(data) + '</div>'
     + '<div class="expire-row"><span class="expire-label">会员到期</span><span class="expire-value '
     + (expiresSoon ? 'expire-danger' : '') + '">' + esc(jimengTime(data.membershipExpiresAt).slice(0, 16)) + '</span></div>'
-    + '<div class="card-footer"><div class="card-footer-left">' + getListBadges(acc) + '</div>'
+    + '<div class="card-footer"><div class="card-footer-left">' + getListBadges(acc) + estimate + '</div>'
     + '<button class="detail-btn" onclick="showDetail(' + index + ')">详情</button></div></div>';
 }
 
@@ -142,11 +161,12 @@ function renderJimengDetail(index, acc) {
     html += field('会员', data.membership) + field('会员到期', jimengTime(data.membershipExpiresAt))
       + field('可用积分', jimengCredits(data.credits)) + field('今日约用', today ? jimengCredits(today.used) + '（自 ' + jimengTime(data.todaySince).slice(11, 16) + ' 起）' : '待统计')
       + '</div></div><div class="info-section"><div class="info-section-title">积分到期明细</div><div class="info-grid">';
-    html += data.creditExpirations.length
-      ? data.creditExpirations.map(function(batch) {
-          return field(jimengCredits(batch.credits), jimengTime(batch.expiresAt));
-        }).join('')
-      : field('到期明细', '未提供');
+    var rows = jimengRows(data, Date.now(), today);
+    html += rows.length ? rows.map(function(r, i) {
+      var summary = '剩余 ' + jimengCredits(r.credits) + ' · ' + r.dayText;
+      if (r.pct != null) summary += ' · 已用 ' + jimengNum(r.used) + ' / ' + jimengNum(r.total) + '（' + r.estimate + '）';
+      return field('第 ' + (i + 1) + ' 批', r.stamp + ' 到期') + field('用量', summary);
+    }).join('') : field('到期明细', '未提供');
     html += '</div></div>';
   }
   if (isAdmin()) html += '<button class="btn-primary"' + jimengRefreshAttrs(data) + ' onclick="refreshCard(' + index + ')">刷新用量</button>';
