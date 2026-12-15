@@ -435,6 +435,15 @@
     .jm-meters .tension-row { color:var(--text-mute); }
     .jm-list-summary { align-self:center; }
     .jm-list-summary .jm-summary { flex-direction:column; margin-bottom:0; }
+    .jm-api-summary { white-space:pre-line; }
+    .jm-api-note, .jm-tasks small { display:block; color:var(--text-mute); font-size:11px; line-height:1.6; }
+    .jm-api-note { margin:6px 0 10px; }
+    .jm-tasks { width:100%; border-collapse:collapse; font-size:12px; color:var(--text); font-variant-numeric:tabular-nums; }
+    .jm-tasks th, .jm-tasks td { text-align:left; padding:7px 2px; border-bottom:1px solid var(--line); }
+    .jm-tasks th { color:var(--text-soft); font-weight:500; }
+    .jm-tasks :is(td, th):last-child { text-align:right; font-weight:600; }
+    .jm-tasks .jm-success { color:var(--ok); }
+    .jm-tasks .jm-failed { color:var(--warn); }
     .jm-meters .limit-bar-wrap:focus-visible { outline:2px solid var(--accent-soft-bd); outline-offset:3px; border-radius:3px; }
 
     .card-footer { padding: 9px 16px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; font-size: 12px; background: rgba(255,255,255,.14); }
@@ -973,8 +982,8 @@
   <script src="js/app/status.js?v=20261120-tooltip"></script>
   <script src="js/app/relay-subscriptions.js?v=20261207-relay-weight"></script>
   <script src="js/app/relay-import.js?v=20261201-relay-header"></script>
-  <script src="js/app/jimeng.js?v=20261215-jimeng-batches"></script>
-  <script src="js/app/cards.js?v=20261215-jimeng-batches"></script>
+  <script src="js/app/jimeng.js?v=20261215-jimeng-credits"></script>
+  <script src="js/app/cards.js?v=20261215-jimeng-credits"></script>
   <script src="js/app/detail.js?v=20261215-jimeng"></script>
   <script src="js/app/keys.js"></script>
   <script src="js/app/accounts.js?v=20261215-jimeng"></script>

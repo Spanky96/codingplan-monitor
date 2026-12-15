@@ -54,9 +54,68 @@ function jimengNum(n) {
   return Number.isFinite(n) ? n.toLocaleString('zh-CN') : '—';
 }
 
+function jimengApiToday(data) {
+  var report = data && data.apiCredits;
+  return report && isAdmin() && !_privacyMode && report.date === jimengTime(Date.now()).slice(0, 10) ? report : null;
+}
+
+function jimengApiSummary(report) {
+  var successes = report.items.filter(function(row) { return row.status === 'succeeded'; });
+  var known = report.successCount - report.missingCount;
+  var text = '成功 ' + report.successCount + ' 笔';
+  if (known && !report.missingCount && successes.length === known &&
+      successes.every(function(row) { return row.precharged === successes[0].precharged; }) &&
+      successes[0].precharged * known === report.successCredits) {
+    text += ' × ' + jimengNum(successes[0].precharged) + ' 分';
+  }
+  if (known) text += '，' + (report.missingCount ? '已查到预扣 ' : '预扣 ') + jimengCredits(report.successCredits);
+  if (report.missingCount) text += '，' + report.missingCount + ' 笔待核对';
+  if (report.failedCount) {
+    text += '\n失败或取消 ' + report.failedCount + ' 笔';
+    if (report.failedCredits !== null) text += '，已查到预扣 ' + jimengCredits(report.failedCredits);
+    text += '，未计入成功合计';
+  }
+  if (report.pendingCount) text += '\n进行中 ' + report.pendingCount + ' 笔';
+  return text;
+}
+
+function jimengApiBadgeHTML(data) {
+  var report = jimengApiToday(data);
+  if (!report) return '';
+  var text = '预扣 ' + jimengCredits(report.successCredits);
+  if (report.missingCount) text = report.successCredits ? '预扣 ≥' + jimengCredits(report.successCredits) : '积分待核对';
+  var tip = '今日 API · 本账号全部 Key（北京时间）\n' + jimengApiSummary(report)
+    + '\n详情可逐笔核对。最终实扣和退款以即梦积分明细为准。';
+  return renderAccountTokenBadge(text, tip, report.missingCount > 0);
+}
+
+function jimengApiDetailHTML(data) {
+  var report = jimengApiToday(data);
+  if (!report) return '';
+  var total = report.successCount + report.failedCount + report.pendingCount;
+  var html = '<div class="info-section"><div class="info-section-title">今日 API 任务 · ' + total + ' 笔</div>'
+    + '<div class="info-value jm-api-summary">' + esc(jimengApiSummary(report)) + '</div>'
+    + '<p class="jm-api-note">按北京时间汇总本账号全部 Key。预扣为提交时的记录，最终实扣和退款以即梦积分明细为准。</p>';
+  if (report.items.length) {
+    var states = { succeeded: '成功', failed: '失败', cancelled: '取消', queued: '排队', running: '生成中' };
+    html += '<table class="jm-tasks"><thead><tr><th>提交时间</th><th>模型 / 任务尾号</th><th>状态</th><th>预扣积分</th></tr></thead><tbody>';
+    report.items.forEach(function(row) {
+      var ok = row.status === 'succeeded', failed = row.status === 'failed' || row.status === 'cancelled';
+      html += '<tr><td>' + jimengTime(row.createdAt).slice(11) + '</td><td>' + esc(row.model)
+        + (row.taskSuffix ? '<small>…' + esc(row.taskSuffix) + '</small>' : '') + '</td>'
+        + '<td class="' + (ok ? 'jm-success' : failed ? 'jm-failed' : '') + '">' + esc(states[row.status]) + '</td>'
+        + '<td>' + jimengNum(row.precharged) + '</td></tr>';
+    });
+    html += '</tbody></table>';
+    if (total > report.items.length) html += '<p class="jm-api-note">仅列最近 ' + report.items.length + ' 笔，合计包含当日全部任务。</p>';
+  }
+  return html + '</div>';
+}
+
 function jimengSummary(data, today) {
   return '<div class="limit-label jm-summary"><span class="limit-name">可用 <span class="limit-value">'
-    + jimengCredits(data.credits) + '</span></span><span class="limit-name">'
+    + jimengCredits(data.credits) + '</span></span><span class="limit-name" tabindex="0"'
+    + jimengTip('按整个账号的积分余额变化估算，包含网页、CLI 和 API 用量。无需再加上 API 预扣。') + '>'
     + (today ? '今日约用 ' + jimengNum(today.used) : '今日待统计') + '</span></div>';
 }
 
@@ -135,7 +194,7 @@ function renderJimengCard(index, acc, headerLeft, btn) {
     + (data.creditBatches.every(function(b) { return b.source === 'ultra'; }) ? '按月度额度估算' : '总额为估算值') + '</span>' : '';
   var expiresSoon = data.membershipExpiresAt && Date.parse(data.membershipExpiresAt) - Date.now() <= 10 * 86400000;
   return '<div class="card" id="card-' + index + '"><div class="card-header">' + headerLeft
-    + cardHeaderStatus(btn, acc.name, jimengStatus(data)) + '</div><div class="card-body">'
+    + cardHeaderStatus(btn, acc, jimengStatus(data)) + '</div><div class="card-body">'
     + jimengMeters(data) + '</div>'
     + '<div class="expire-row"><span class="expire-label">会员到期</span><span class="expire-value '
     + (expiresSoon ? 'expire-danger' : '') + '">' + esc(jimengTime(data.membershipExpiresAt).slice(0, 16)) + '</span></div>'
@@ -167,7 +226,7 @@ function renderJimengDetail(index, acc) {
       if (r.pct != null) summary += ' · 已用 ' + jimengNum(r.used) + ' / ' + jimengNum(r.total) + '（' + r.estimate + '）';
       return field('第 ' + (i + 1) + ' 批', r.stamp + ' 到期') + field('用量', summary);
     }).join('') : field('到期明细', '未提供');
-    html += '</div></div>';
+    html += '</div></div>' + jimengApiDetailHTML(data);
   }
   if (isAdmin()) html += '<button class="btn-primary"' + jimengRefreshAttrs(data) + ' onclick="refreshCard(' + index + ')">刷新用量</button>';
   document.getElementById('modalBody').innerHTML = html;

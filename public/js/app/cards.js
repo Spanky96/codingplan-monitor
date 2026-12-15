@@ -1,5 +1,9 @@
-function cardHeaderStatus(button, name, status) {
-      return renderCardStatusStack(button, status, accountTokenBadgeHTML(name));
+function accountUsageBadgeHTML(acc) {
+      return acc.platform === 'jimeng' ? jimengApiBadgeHTML(acc.data) : accountTokenBadgeHTML(acc.name);
+    }
+
+    function cardHeaderStatus(button, acc, status) {
+      return renderCardStatusStack(button, status, accountUsageBadgeHTML(acc));
     }
 
     function renderCardStatusStack(button, status, tokenBadge) {
@@ -30,7 +34,7 @@ function cardHeaderStatus(button, name, status) {
       // 列表秒开占位:慢账号(尤其智云)先出骨架,不挡住其它卡
       if (isUsagePending(acc)) {
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
-          + cardHeaderStatus(btn, acc.name, '<span class="card-status status-loading">加载中</span>') + '</div>'
+          + cardHeaderStatus(btn, acc, '<span class="card-status status-loading">加载中</span>') + '</div>'
           + '<div class="card-body">' + cardSkeletonBody() + '</div>'
           + '<div class="card-footer"><span class="cache-time">正在获取用量…</span><button class="detail-btn" onclick="showDetail(' + i + ')" disabled style="opacity:0.5">详情</button></div></div>';
       }
@@ -38,7 +42,7 @@ function cardHeaderStatus(button, name, status) {
       if (!acc.success) {
         var relogin = platform === 'jimeng' ? jimengLoginButton(acc) : (isTelecomAuthError(acc) ? telecomReloginButton(i) : '');
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
-          + cardHeaderStatus(btn, acc.name, '<span class="card-status status-error">请求失败</span>') + '</div>'
+          + cardHeaderStatus(btn, acc, '<span class="card-status status-error">请求失败</span>') + '</div>'
           + '<div class="card-body"><p class="error-text">' + esc(acc.error||'未知错误') + '</p>' + relogin + '</div>'
           + '<div class="card-footer"><span></span><button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
       }
@@ -61,7 +65,7 @@ function cardHeaderStatus(button, name, status) {
         var telecomStatusClass = tm.remainingDays != null && tm.remainingDays < 30 ? 'status-danger'
           : (tm.remainingDays != null && tm.remainingDays < 90 ? 'status-warn' : 'status-ok');
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
-          + cardHeaderStatus(btn, acc.name, '<span class="card-status ' + telecomStatusClass + '">' + telecomDaysText(tm.remainingDays) + '</span>') + '</div>'
+          + cardHeaderStatus(btn, acc, '<span class="card-status ' + telecomStatusClass + '">' + telecomDaysText(tm.remainingDays) + '</span>') + '</div>'
           + '<div class="card-body">' + telecomBody + '</div>'
           + '<div class="card-footer"><div class="card-footer-left"><span class="level-badge">累计消费 ¥' + (+(td.totalConsumption || 0)).toFixed(2) + '</span>' + cache + '</div>'
           + '<button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
@@ -86,7 +90,7 @@ function cardHeaderStatus(button, name, status) {
           expHtmlY = '<div class="expire-row" title="订阅到期"><span class="expire-label">订阅到期</span><span class="expire-value ' + expClsY + '">' + esc(expTxt) + '<span class="expire-hint">' + expHintY + '</span></span></div>';
         }
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
-          + cardHeaderStatus(btn, acc.name, '<span class="card-status ' + getStatusClass(mpY) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mpY) + '</span>') + '</div>'
+          + cardHeaderStatus(btn, acc, '<span class="card-status ' + getStatusClass(mpY) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mpY) + '</span>') + '</div>'
           + '<div class="card-body">' + bodyHtml + '</div>' + expHtmlY
           + '<div class="card-footer"><div class="card-footer-left">' + planBadge + balanceBadge + cache + '</div>'
           + '<button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
@@ -135,7 +139,7 @@ function cardHeaderStatus(button, name, status) {
           expHtmlH = '<div class="expire-row" title="订阅到期"><span class="expire-label">订阅到期</span><span class="expire-value ' + expClsH + '">' + esc(expTxtH) + '<span class="expire-hint">' + expHintH + '</span></span></div>';
         }
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
-          + cardHeaderStatus(btn, acc.name, '<span class="card-status ' + getStatusClass(mpH) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mpH) + '</span>') + '</div>'
+          + cardHeaderStatus(btn, acc, '<span class="card-status ' + getStatusClass(mpH) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mpH) + '</span>') + '</div>'
           + '<div class="card-body">' + bodyHtml + '</div>' + expHtmlH
           + '<div class="card-footer"><div class="card-footer-left">' + checkinBadgeH + balanceBadgeH + planBadgeH + cache + '</div>'
           + '<button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
@@ -172,7 +176,7 @@ function cardHeaderStatus(button, name, status) {
           expHtmlV = '<div class="expire-row" title="订阅到期"><span class="expire-label">订阅到期</span><span class="expire-value ' + expClsV + '">' + esc(expTxtV) + '<span class="expire-hint">' + expHintV + '</span></span></div>';
         }
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
-          + cardHeaderStatus(btn, acc.name, '<span class="card-status ' + getStatusClass(mpV) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mpV) + '</span>') + '</div>'
+          + cardHeaderStatus(btn, acc, '<span class="card-status ' + getStatusClass(mpV) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mpV) + '</span>') + '</div>'
           + '<div class="card-body">' + bodyHtml + '</div>' + expHtmlV
           + '<div class="card-footer"><div class="card-footer-left">' + planBadgeV + cache + '</div>'
           + '<button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
@@ -198,7 +202,7 @@ function cardHeaderStatus(button, name, status) {
           qExpHtml = '<div class="expire-row" title="订阅到期"><span class="expire-label">订阅到期</span><span class="expire-value ' + qExpCls + '">' + esc(qExpDate.toLocaleDateString('zh-CN')) + '<span class="expire-hint">' + qExpHint + '</span></span></div>';
         }
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
-          + cardHeaderStatus(btn, acc.name, '<span class="card-status ' + getStatusClass(mpQ) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mpQ) + '</span>') + '</div>'
+          + cardHeaderStatus(btn, acc, '<span class="card-status ' + getStatusClass(mpQ) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mpQ) + '</span>') + '</div>'
           + '<div class="card-body">' + qBody + '</div>' + qExpHtml
           + '<div class="card-footer"><div class="card-footer-left">' + qPlanBadge + qDaysBadge + cache + '</div>'
           + '<button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
@@ -226,7 +230,7 @@ function cardHeaderStatus(button, name, status) {
         }
         var zPlanBadge = '<span class="level-badge">' + esc((zSub && zSub.planName) || '无套餐') + '</span>';
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
-          + cardHeaderStatus(btn, acc.name, '<span class="card-status ' + zStatusCls + '"' + quotaStatusAttrs(acc) + '>' + zStatusTxt + '</span>') + '</div>'
+          + cardHeaderStatus(btn, acc, '<span class="card-status ' + zStatusCls + '"' + quotaStatusAttrs(acc) + '>' + zStatusTxt + '</span>') + '</div>'
           + '<div class="card-body">' + zBody + '</div>' + zExpHtml
           + '<div class="card-footer"><div class="card-footer-left">' + zPlanBadge + cache + '</div>'
           + '<button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
@@ -253,7 +257,7 @@ function cardHeaderStatus(button, name, status) {
         }
         var mPlanBadge = '<span class="level-badge">' + esc((mS && mS.planName) || '无套餐记录') + '</span>';
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
-          + cardHeaderStatus(btn, acc.name, '<span class="card-status ' + mStatusCls + '"' + quotaStatusAttrs(acc) + '>' + mStatusTxt + '</span>') + '</div>'
+          + cardHeaderStatus(btn, acc, '<span class="card-status ' + mStatusCls + '"' + quotaStatusAttrs(acc) + '>' + mStatusTxt + '</span>') + '</div>'
           + '<div class="card-body">' + mBody + '</div>' + mExpHtml
           + '<div class="card-footer"><div class="card-footer-left">' + mPlanBadge + resetCardBadgeHTML(acc) + cache + '</div>'
           + '<button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
@@ -281,7 +285,7 @@ function cardHeaderStatus(button, name, status) {
         var sfPlanBadge = '<span class="level-badge">' + esc((sfS && sfS.planName) || '无套餐') + '</span>'
           + (sfS && sfS.autoRenew ? '<span class="level-badge level-badge-ok">自动续费</span>' : '');
         return '<div class="card" id="card-' + i + '"><div class="card-header">' + headerLeft
-          + cardHeaderStatus(btn, acc.name, '<span class="card-status ' + sfStatusCls + '"' + quotaStatusAttrs(acc) + '>' + sfStatusTxt + '</span>') + '</div>'
+          + cardHeaderStatus(btn, acc, '<span class="card-status ' + sfStatusCls + '"' + quotaStatusAttrs(acc) + '>' + sfStatusTxt + '</span>') + '</div>'
           + '<div class="card-body">' + sfBody + '</div>' + sfExpHtml
           + '<div class="card-footer"><div class="card-footer-left">' + sfPlanBadge + cache + '</div>'
           + '<button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
@@ -312,7 +316,7 @@ function cardHeaderStatus(button, name, status) {
       var rBadge = riskBadgeHTML(acc);
       var resetClass = '';
       return '<div class="card' + resetClass + '" id="card-' + i + '"><div class="card-header">' + headerLeft
-        + cardHeaderStatus(btn, acc.name, '<span class="card-status ' + getStatusClass(mp) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mp) + '</span>') + '</div>'
+        + cardHeaderStatus(btn, acc, '<span class="card-status ' + getStatusClass(mp) + '"' + quotaStatusAttrs(acc) + '>' + getStatusText(mp) + '</span>') + '</div>'
         + '<div class="card-body">' + limits.map(function(l) { return renderLimitRow(l, acc.weeklyDay); }).join('') + '</div>' + expHtml
         + '<div class="card-footer"><div class="card-footer-left"><span class="level-badge">' + level + '</span>' + glmFooterBadges(acc) + rcBadge + rBadge + cache + '</div>'
         + '<button class="detail-btn" onclick="showDetail(' + i + ')">详情</button></div></div>';
@@ -665,7 +669,7 @@ function cardHeaderStatus(button, name, status) {
           + (expireHtml ? '<div class="list-row-meta">' + expireHtml + '</div>' : '');
       }
 
-      leftBlock = leftBlock.replace('</span></div>', '</span>' + accountTokenBadgeHTML(acc.name) + '</div>');
+      leftBlock = leftBlock.replace('</span></div>', '</span>' + accountUsageBadgeHTML(acc) + '</div>');
       var resetClass = '';
       return '<div class="list-row' + resetClass + '" id="card-' + i + '" onclick="showDetail(' + i + ')" title="点击查看详情">'
         + leftBlock + middle + '<div class="list-row-right">' + right + '</div>' + refresh + '</div>';

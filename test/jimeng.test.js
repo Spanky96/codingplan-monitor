@@ -10,6 +10,16 @@ const vm = require('node:vm');
 const express = require('express');
 
 const account = { platform: 'jimeng', name: '创作账号', jimengAccountId: '0012', notes: '仅内部' };
+function apiReport(now) {
+    return {
+        date: new Date(now + 28800000).toISOString().slice(0, 10), successCount: 15, successCredits: 2880,
+        missingCount: 0, failedCount: 1, failedCredits: 192, pendingCount: 0,
+        items: Array.from({ length: 16 }, (_, i) => ({
+            taskSuffix: i.toString(16).padStart(8, '0'), createdAt: new Date(now).toISOString(), model: 'seedance_2.5',
+            status: i === 15 ? 'failed' : 'succeeded', precharged: 192
+        }))
+    };
+}
 const response = {
     accountId: '0012', displayName: '试用昵称', membership: '会员 <example>', credits: 140,
     membershipExpiresAt: '2099-01-01T00:00:00Z', updatedAt: '2026-12-14T10:20:00Z',
@@ -128,6 +138,16 @@ test('Jimeng inventory, cache, manual refresh, masking and private defaults work
     assert.equal(guest.data.accountId, undefined);
     assert.equal(guest.data.displayName, undefined);
     assert.equal(cache.getCached(0).data.accountId, response.accountId);
+    const now = Date.now();
+    try {
+        body = { ...response, updatedAt: new Date(now).toISOString(), apiCredits: apiReport(now) };
+        assert.deepEqual((await call('/api/usage/0?force=1')).value.data.apiCredits, body.apiCredits);
+        assert.equal((await call('/api/usage/0', 'GET', undefined, {})).value.data.apiCredits, undefined);
+        assert.equal((await call('/api/usage', 'GET', undefined, { 'x-forwarded-host': 'private.example' })).value[0].data.apiCredits, undefined);
+        assert.deepEqual(cache.getCached(0).data.apiCredits, body.apiCredits);
+    } finally {
+        body = response;
+    }
     assert.deepEqual(cache.buildWeightEntries(records, true, Date.now()), []);
     assert.doesNotMatch(JSON.stringify((await call('/api/features')).value), /jimengBridge|jimengUsage|127\.0\.0\.1/i);
     assert.doesNotMatch(fs.readFileSync(process.env.ACCOUNTS_FILE, 'utf8'), /fixture-read-only|fixture-cookie|fixture-login|fixture-device/);
@@ -222,6 +242,64 @@ function batchUI(now) {
     vm.runInContext('Date.now = () => ' + now, ui);
     return { ui, modal };
 }
+
+test('Jimeng only retains sanitized task fields for the active Shanghai day and expires cached totals at midnight', () => {
+    const now = Date.parse('2026-12-14T16:15:56Z');
+    const apiCredits = apiReport(now);
+    const parse = report => jimeng.parseJimengAccount({ ...response, updatedAt: new Date(now).toISOString(), apiCredits: report });
+    assert.deepEqual(parse(apiCredits).apiCredits, apiCredits);
+    for (const change of [{successCredits: -1}, {missingCount: 16}, {date: '2026-12-14'}, {failedCredits: '0'}, {items: null}]) {
+        assert.equal(parse({ ...apiCredits, ...change }).apiCredits, undefined);
+    }
+    const first = apiCredits.items[0];
+    const data = parse({ ...apiCredits, secret: 'private', items: [
+        { ...first, prompt: 'private', id: 'private' }, { ...first, createdAt: '2026-12-14T15:59:59Z' },
+        { ...first, taskSuffix: 'private', precharged: -1 }, { ...first, status: 'private' }, { ...first, model: 'private' }
+    ] });
+    assert.deepEqual(data.apiCredits.items, [first, { ...first, taskSuffix: null, precharged: null }]);
+    assert.doesNotMatch(JSON.stringify(data), /private/);
+    const yesterday = apiReport(Date.now() - 86400000);
+    const record = { ...account, success: true, data: { apiCredits: yesterday, todayDate: yesterday.date } };
+    assert.equal(cache.usageForResponse(record).data.apiCredits, undefined);
+    assert.equal(record.data.apiCredits, yesterday);
+});
+
+test('Jimeng replaces the token badge with verified precharges and separates failed rows, pending values and private views', () => {
+    const now = Date.parse('2026-12-15T06:15:56Z');
+    const { ui, modal } = batchUI(now);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/app/account-tokens.js'), 'utf8'), ui);
+    Object.assign(ui, {
+        _privacyMode: false, ownerInfoSectionHTML: () => '', weightBadgeHTML: () => '', capacityBadgeHTML: () => '',
+        accountTokenBadgeHTML: () => '今日Token 0', getStatusClass: () => '', getStatusText: () => '', quotaStatusAttrs: () => ''
+    });
+    const report = apiReport(now);
+    const item = { ...account, success: true, data: { ...response, apiCredits: report } };
+    for (const render of [ui.renderCardHTML, ui.renderListRowHTML]) {
+        const html = render(0, item);
+        assert.match(html, />预扣 2,880 积分</);
+        assert.match(html, /成功 15 笔 × 192 分/);
+        assert.match(html, /失败或取消 1 笔，已查到预扣 192 积分/);
+        assert.doesNotMatch(html, /今日Token|3,072|0000000f/);
+    }
+    assert.match(ui.cardHeaderStatus('', { name: 'other' }, ''), /今日Token 0/);
+    ui.renderJimengDetail(0, item);
+    assert.match(modal.innerHTML, /今日 API 任务 · 16 笔/);
+    assert.match(modal.innerHTML, /14:15:56.*seedance_2.5.*0000000f.*失败.*192/);
+    assert.equal((modal.innerHTML.match(/<td>192<\/td>/g) || []).length, 16);
+    const badge = changes => ui.jimengApiBadgeHTML({ apiCredits: { ...report, ...changes } });
+    assert.match(badge({ successCredits: 0, missingCount: 15 }), />积分待核对</);
+    assert.match(badge({ successCredits: 192, missingCount: 14 }), />预扣 ≥192 积分</);
+    assert.match(badge({ successCredits: 0, items: [] }), />预扣 0 积分</);
+    assert.equal(badge({ date: '2026-12-14' }), '');
+    assert.equal(ui.jimengApiBadgeHTML({}), '');
+    for (const admin of [true, false]) {
+        ui.isAdmin = () => admin;
+        ui._privacyMode = admin;
+        assert.equal(badge({}), '');
+        ui.renderJimengDetail(0, item);
+        assert.doesNotMatch(modal.innerHTML, /API 任务|0000000f/);
+    }
+});
 
 test('Jimeng renders one standard five-segment bar per grant and leaves later unused points blank', () => {
     const now = Date.parse('2026-12-15T06:31:14Z');

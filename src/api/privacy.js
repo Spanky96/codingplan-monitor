@@ -140,6 +140,7 @@ function maskPlatformData(platform, data) {
         var safe = Object.assign({}, data);
         delete safe.displayName;
         delete safe.accountId;
+        delete safe.apiCredits;
         return safe;
     }
     if (platform === 'yescode') {

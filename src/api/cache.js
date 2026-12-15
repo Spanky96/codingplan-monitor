@@ -158,6 +158,10 @@ function usageForResponse(result) {
     if (result.platform === 'jimeng' && result.success) {
         // A pending card may use yesterday's balance during the first refresh after midnight.
         const todayDate = shanghaiDate(Date.now());
+        if (result.data?.apiCredits && result.data.apiCredits.date !== todayDate) {
+            result = { ...result, data: { ...result.data } };
+            delete result.data.apiCredits;
+        }
         if (result.data?.todayDate !== todayDate) {
             const batches = result.data?.creditBatches;
             const creditBatches = Array.isArray(batches) ? batches.map(batch =>

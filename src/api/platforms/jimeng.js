@@ -2,6 +2,7 @@
 
 // Each bridge owns one official CLI session. No URL or credential comes from account input.
 const config = require('../../config');
+const { shanghaiDate } = require('../jimeng-day');
 
 function text(value) {
     return typeof value === 'string' ? value.trim() || null : null;
@@ -17,6 +18,29 @@ function credit(value) {
     return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
+// Keep this separate from the account balance and its observed daily change.
+function parseApiCredits(report, updatedAt) {
+    const valid = value => Number.isSafeInteger(value) && value >= 0;
+    if (!report || report.date !== shanghaiDate(Date.parse(updatedAt)) || !Array.isArray(report.items)) return null;
+    const { date, successCount, successCredits, missingCount, failedCount, failedCredits, pendingCount } = report;
+    if (![successCount, successCredits, missingCount, failedCount, pendingCount].every(valid) ||
+        missingCount > successCount || (successCount === missingCount && successCredits !== 0) ||
+        (failedCredits !== null && !valid(failedCredits))) return null;
+    const items = [];
+    for (const row of report.items.slice(0, 100)) {
+        const createdAt = timestamp(row?.createdAt);
+        if (!createdAt || shanghaiDate(Date.parse(createdAt)) !== date ||
+            !['seedance_2.5', 'seedance_2.0_vip'].includes(row.model) ||
+            !['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(row.status)) continue;
+        items.push({
+            createdAt, model: row.model, status: row.status,
+            taskSuffix: typeof row.taskSuffix === 'string' && /^[a-f0-9]{8}$/.test(row.taskSuffix) ? row.taskSuffix : null,
+            precharged: valid(row.precharged) ? row.precharged : null
+        });
+    }
+    return { date, successCount, successCredits, missingCount, failedCount, failedCredits, pendingCount, items };
+}
+
 function parseJimengAccount(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.error) return null;
     const updatedAt = timestamp(raw.updatedAt);
@@ -27,6 +51,7 @@ function parseJimengAccount(raw) {
         })).filter(item => item.expiresAt && item.credits !== null)
             .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt))
         : [];
+    const apiCredits = parseApiCredits(raw.apiCredits, updatedAt);
     // Keep only display fields. In particular, don't retain arbitrary CLI metadata or its errors.
     return {
         accountId: text(raw.accountId),
@@ -35,6 +60,7 @@ function parseJimengAccount(raw) {
         membershipExpiresAt: timestamp(raw.membershipExpiresAt),
         credits: credit(raw.credits),
         creditExpirations,
+        ...(apiCredits && { apiCredits }),
         updatedAt
     };
 }
