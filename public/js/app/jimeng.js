@@ -60,42 +60,40 @@ function jimengApiToday(data) {
 }
 
 function jimengApiSummary(report) {
-  var successes = report.items.filter(function(row) { return row.status === 'succeeded'; });
-  var known = report.successCount - report.missingCount;
-  var text = '成功 ' + report.successCount + ' 笔';
-  if (known && !report.missingCount && successes.length === known &&
-      successes.every(function(row) { return row.precharged === successes[0].precharged; }) &&
-      successes[0].precharged * known === report.successCredits) {
-    text += ' × ' + jimengNum(successes[0].precharged) + ' 分';
+  // 全天金额取分项汇总，逐笔明细最多只有最近 100 条。
+  var total = report.successCredits + (report.failedCredits || 0);
+  var missingSuccess = report.missingCount > 0;
+  var missingFailure = report.failedCount > 0 && (report.failedCredits === null || report.items.some(function(row) {
+    return (row.status === 'failed' || row.status === 'cancelled') && row.precharged === null;
+  }));
+  var partial = missingSuccess || missingFailure;
+  function amount(value, missing) {
+    if (missing && !value) return '待核对';
+    return (missing ? '≥' : '') + jimengNum(value) + ' 分';
   }
-  if (known) text += '，' + (report.missingCount ? '已查到预扣 ' : '预扣 ') + jimengCredits(report.successCredits);
-  if (report.missingCount) text += '，' + report.missingCount + ' 笔待核对';
-  if (report.failedCount) {
-    text += '\n失败或取消 ' + report.failedCount + ' 笔';
-    if (report.failedCredits !== null) text += '，已查到预扣 ' + jimengCredits(report.failedCredits);
-    text += '，未计入成功合计';
-  }
-  if (report.pendingCount) text += '\n进行中 ' + report.pendingCount + ' 笔';
-  return text;
+  var text = '今日 API 消耗 ' + amount(total, partial)
+    + '\n成功 ' + report.successCount + ' 条 · ' + amount(report.successCredits, missingSuccess)
+    + '\n失败 ' + report.failedCount + ' 条 · ' + amount(report.failedCredits, missingFailure);
+  if (report.pendingCount) text += '\n进行中 ' + report.pendingCount + ' 条';
+  var label = partial && !total ? '积分待核对' : (partial ? '≥' : '') + jimengCredits(total);
+  return { label: label, text: text, partial: partial };
 }
 
 function jimengApiBadgeHTML(data) {
   var report = jimengApiToday(data);
   if (!report) return '';
-  var text = '预扣 ' + jimengCredits(report.successCredits);
-  if (report.missingCount) text = report.successCredits ? '预扣 ≥' + jimengCredits(report.successCredits) : '积分待核对';
-  var tip = '今日 API · 本账号全部 Key（北京时间）\n' + jimengApiSummary(report)
-    + '\n详情可逐笔核对。最终实扣和退款以即梦积分明细为准。';
-  return renderAccountTokenBadge(text, tip, report.missingCount > 0);
+  var summary = jimengApiSummary(report);
+  var tip = summary.text + '\n全部 Key · 按预扣累计';
+  return renderAccountTokenBadge(summary.label, tip, summary.partial);
 }
 
 function jimengApiDetailHTML(data) {
   var report = jimengApiToday(data);
   if (!report) return '';
   var total = report.successCount + report.failedCount + report.pendingCount;
-  var html = '<div class="info-section"><div class="info-section-title">今日 API 任务 · ' + total + ' 笔</div>'
-    + '<div class="info-value jm-api-summary">' + esc(jimengApiSummary(report)) + '</div>'
-    + '<p class="jm-api-note">按北京时间汇总本账号全部 Key。预扣为提交时的记录，最终实扣和退款以即梦积分明细为准。</p>';
+  var html = '<div class="info-section"><div class="info-section-title">今日 API 任务 · ' + total + ' 条</div>'
+    + '<div class="info-value jm-api-summary">' + esc(jimengApiSummary(report).text) + '</div>'
+    + '<p class="jm-api-note">按北京时间汇总本账号全部 Key 的预扣积分，取消归入失败，退款不冲减。最终实扣以即梦积分明细为准。</p>';
   if (report.items.length) {
     var states = { succeeded: '成功', failed: '失败', cancelled: '取消', queued: '排队', running: '生成中' };
     html += '<table class="jm-tasks"><thead><tr><th>提交时间</th><th>模型 / 任务尾号</th><th>状态</th><th>预扣积分</th></tr></thead><tbody>';
@@ -107,7 +105,7 @@ function jimengApiDetailHTML(data) {
         + '<td>' + jimengNum(row.precharged) + '</td></tr>';
     });
     html += '</tbody></table>';
-    if (total > report.items.length) html += '<p class="jm-api-note">仅列最近 ' + report.items.length + ' 笔，合计包含当日全部任务。</p>';
+    if (total > report.items.length) html += '<p class="jm-api-note">仅列最近 ' + report.items.length + ' 条，合计包含当日全部任务。</p>';
   }
   return html + '</div>';
 }

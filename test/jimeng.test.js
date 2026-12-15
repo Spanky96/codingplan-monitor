@@ -264,7 +264,7 @@ test('Jimeng only retains sanitized task fields for the active Shanghai day and 
     assert.equal(record.data.apiCredits, yesterday);
 });
 
-test('Jimeng replaces the token badge with verified precharges and separates failed rows, pending values and private views', () => {
+test('Jimeng includes failed precharges in the badge and shows a breakdown on hover and in private details', () => {
     const now = Date.parse('2026-12-15T06:15:56Z');
     const { ui, modal } = batchUI(now);
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/app/account-tokens.js'), 'utf8'), ui);
@@ -276,20 +276,26 @@ test('Jimeng replaces the token badge with verified precharges and separates fai
     const item = { ...account, success: true, data: { ...response, apiCredits: report } };
     for (const render of [ui.renderCardHTML, ui.renderListRowHTML]) {
         const html = render(0, item);
-        assert.match(html, />预扣 2,880 积分</);
-        assert.match(html, /成功 15 笔 × 192 分/);
-        assert.match(html, /失败或取消 1 笔，已查到预扣 192 积分/);
-        assert.doesNotMatch(html, /今日Token|3,072|0000000f/);
+        assert.match(html, />3,072 积分</);
+        assert.match(html, /今日 API 消耗 3,072 分\n成功 15 条 · 2,880 分\n失败 1 条 · 192 分/);
+        assert.doesNotMatch(html, /今日Token|未计入成功合计|0000000f/);
     }
     assert.match(ui.cardHeaderStatus('', { name: 'other' }, ''), /今日Token 0/);
     ui.renderJimengDetail(0, item);
-    assert.match(modal.innerHTML, /今日 API 任务 · 16 笔/);
+    assert.match(modal.innerHTML, /今日 API 任务 · 16 条/);
+    assert.match(modal.innerHTML, /今日 API 消耗 3,072 分\n成功 15 条 · 2,880 分\n失败 1 条 · 192 分/);
     assert.match(modal.innerHTML, /14:15:56.*seedance_2.5.*0000000f.*失败.*192/);
     assert.equal((modal.innerHTML.match(/<td>192<\/td>/g) || []).length, 16);
     const badge = changes => ui.jimengApiBadgeHTML({ apiCredits: { ...report, ...changes } });
-    assert.match(badge({ successCredits: 0, missingCount: 15 }), />积分待核对</);
-    assert.match(badge({ successCredits: 192, missingCount: 14 }), />预扣 ≥192 积分</);
-    assert.match(badge({ successCredits: 0, items: [] }), />预扣 0 积分</);
+    assert.match(badge({ successCount: 0, successCredits: 0 }), />192 积分</);
+    assert.match(badge({ successCredits: 0, missingCount: 15 }), />≥192 积分</);
+    assert.match(badge({ successCredits: 0, missingCount: 15, failedCredits: null }), />积分待核对</);
+    assert.match(badge({ successCredits: 192, missingCount: 14 }), />≥384 积分</);
+    assert.match(badge({ failedCredits: null }), />≥2,880 积分</);
+    assert.match(badge({ failedCount: 2, items: [{ status: 'cancelled', precharged: null }] }), />≥3,072 积分</);
+    assert.match(badge({ successCredits: 0, failedCredits: 0, items: [] }), />0 积分</);
+    assert.match(badge({ successCount: 120, successCredits: 23040, pendingCount: 2 }), />23,232 积分</);
+    assert.match(badge({ failedCount: 0, failedCredits: 0, pendingCount: 2 }), /进行中 2 条/);
     assert.equal(badge({ date: '2026-12-14' }), '');
     assert.equal(ui.jimengApiBadgeHTML({}), '');
     for (const admin of [true, false]) {
