@@ -10,7 +10,7 @@ module.exports = function(app) {
 
     app.get('/api/affinity', checkAuth, function(req, res) {
         try {
-            res.json({ success: true, ...affinity.overview() });
+            res.set('Cache-Control', 'private, no-store').json({ success: true, ...affinity.overview() });
         } catch (err) { res.status(500).json({ error: err.message }); }
     });
 
@@ -23,12 +23,12 @@ module.exports = function(app) {
 
     app.post('/api/affinity/pin', jsonParser, checkAuth, async function(req, res) {
         try {
-            var ip = String((req.body || {}).ip || '').trim();
+            var ip = (req.body || {}).ip;
             var account = (req.body || {}).account;
-            if (!ip) return res.status(400).json({ error: '缺少 IP' });
-            if (account != null && typeof account !== 'string') return res.status(400).json({ error: '账号名无效' });
-            var result = await affinity.setPin(ip, account || null);
-            res.json({ success: true, pinned: !!account, changed: result.changed, summary: result.plan.summary });
-        } catch (err) { res.status(500).json({ error: err.message }); }
+            var result = await affinity.setPin(typeof ip === 'string' ? ip.trim() : ip, account);
+            res.json({ success: true, pinned: !!account, changed: result.changed, pushed: result.pushed, summary: result.plan.summary });
+        } catch (err) {
+            res.status(err instanceof affinity.PinError ? err.statusCode : 500).json({ error: err.message });
+        }
     });
 };

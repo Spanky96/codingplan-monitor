@@ -19,6 +19,8 @@ token.telecomjs.com/
 .env
 scheduler-state.json
 scheduler-state.json.tmp
+affinity-state.json
+affinity-state.json.tmp
 
 # Runtime data and local environment backups
 /data/

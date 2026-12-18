@@ -9,6 +9,7 @@
         document.getElementById('modalTitle').textContent = '账号详情';
       }
       if (id === 'telecomLoginOverlay') stopTelecomLogin(true);
+      if (id === 'affinityOverlay') resetAffinityView();
       if (id === 'modalOverlay' && _usageCharts[_detailIndex]) {
         _usageCharts[_detailIndex].dispose();
         delete _usageCharts[_detailIndex];
@@ -21,7 +22,7 @@
       }
     }
     function resetSessionModals() {
-      ['modal', 'mgmt', 'scheduler', 'batchIp', 'weight', 'relayChart'].forEach(function(name) {
+      ['modal', 'mgmt', 'scheduler', 'affinity', 'batchIp', 'weight', 'relayChart'].forEach(function(name) {
         closeModal(name + 'Overlay');
         document.getElementById(name + 'Body').innerHTML = '';
       });
@@ -40,5 +41,8 @@
     // 点击遮罩关闭:仅卡片详情(modalOverlay,纯浏览随时可关)保留;
     // 其余弹层含表单/登录态,误触遮罩关闭易丢输入,只能 × 或 Esc 关闭
     document.getElementById('modalOverlay').addEventListener('click', function(e){ if(e.target===e.currentTarget) closeModal('modalOverlay'); });
-    document.addEventListener('keydown', function(e){ if(e.key==='Escape') ['pwdOverlay','modalOverlay','mgmtOverlay','telecomLoginOverlay','weightOverlay','schedulerOverlay','relayChartOverlay','batchIpOverlay'].forEach(closeModal); });
+    document.addEventListener('keydown', function(e) {
+      if (e.key !== 'Escape' || document.getElementById('affinityEditor').open) return;
+      ['pwdOverlay','modalOverlay','mgmtOverlay','telecomLoginOverlay','weightOverlay','schedulerOverlay','affinityOverlay','relayChartOverlay','batchIpOverlay'].forEach(closeModal);
+    });
 

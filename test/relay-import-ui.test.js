@@ -38,7 +38,7 @@ function harness({ admin = false, filters = [], routes = {} } = {}) {
             const classes = new Set();
             elements.set(id, { id, style: {}, innerHTML: '', textContent: '', dataset: {},
                 classList: { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x), toggle() {} },
-                addEventListener() {}, setAttribute() {}, removeAttribute(name) { delete this[name]; }, focus() {}, querySelectorAll: () => [],
+                addEventListener() {}, setAttribute() {}, removeAttribute(name) { delete this[name]; }, focus() {}, querySelector: el, querySelectorAll: () => [],
                 insertAdjacentHTML(position, html) { assert.equal(position, 'beforeend'); this.innerHTML += html; } });
         }
         return elements.get(id);
@@ -65,7 +65,7 @@ function harness({ admin = false, filters = [], routes = {} } = {}) {
         }
     });
     const keep = new Set(['core', 'cards', 'accounts', 'data', 'modals', 'glm-model', 'platform-helpers', 'relay-subscriptions',
-        'relay-import', 'scheduler', 'relay-chart', 'batch-ip', 'telecom-login']);
+        'relay-import', 'scheduler', 'affinity', 'relay-chart', 'batch-ip', 'telecom-login']);
     for (const [, name] of index.matchAll(/<script src="js\/app\/([^.?]+)\.js[^\"]*"/g)) {
         const filename = join(publicDir, 'js/app', name + '.js');
         if (keep.has(name)) vm.runInContext(readFileSync(filename, 'utf8'), ui, { filename });
@@ -286,7 +286,7 @@ test('logout and cross-tab session changes synchronously clear all account overl
     for (const change of ['logout', 'storage removal', 'storage replacement']) {
         const { ui, el, storage, eventHandlers } = harness({ admin: true });
         await turn();
-        const bodies = ['modal', 'mgmt', 'scheduler', 'batchIp', 'weight', 'relayChart'];
+        const bodies = ['modal', 'mgmt', 'scheduler', 'affinity', 'batchIp', 'weight', 'relayChart'];
         for (const name of [...bodies, 'telecomLogin']) el(name + 'Overlay').classList.add('active');
         for (const name of bodies) el(name + 'Body').innerHTML = 'Private account';
         ui.schedulerState = { config: { enabled: false, accounts: [] }, candidates: [] };
@@ -328,6 +328,21 @@ test('logout and cross-tab session changes synchronously clear all account overl
         assert.equal(ui._relayChartState.loading, false);
         assert.equal(disposals, 1);
     }
+});
+
+test('a late affinity response cannot restore visitor IPs after logout', async () => {
+    const slow = deferred();
+    const { ui, el } = harness({ admin: true, routes: { '/api/affinity': slow.response } });
+    await turn();
+    const opening = ui.openAffinity();
+    assert.ok(el('affinityOverlay').classList.contains('active'));
+    el('affinityEditor').innerHTML = 'private IP';
+    ui.logoutAdmin();
+    slow.resolve(ok({ success: true, targets: [], current: { details: [{ ip: '192.0.2.5' }] } }));
+    await opening;
+    assert.equal(el('affinityOverlay').classList.contains('active'), false);
+    assert.equal(el('affinityBody').innerHTML, '');
+    assert.equal(el('affinityEditor').innerHTML, '');
 });
 
 test('late scheduler, relay chart and batch IP responses cannot restore the previous session', async () => {

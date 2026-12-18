@@ -762,6 +762,7 @@
     .theme-overlay { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 9999; pointer-events: none; }
   </style>
   <link rel="stylesheet" href="scheduler.css?v=20261218-private">
+  <link rel="stylesheet" href="affinity.css?v=20261219">
   <link rel="stylesheet" href="relay-user-usage.css?v=20261218d">
   <script src="js/echart/echarts.min.js"></script>
   <script>
@@ -979,9 +980,26 @@
     </div>
   </div>
   <div class="modal-overlay" id="affinityOverlay">
-    <div class="modal schedule-modal" role="dialog" aria-modal="true" aria-labelledby="affinityTitle">
-      <div class="modal-header"><h3 id="affinityTitle">账号亲和分配</h3><button class="modal-close" aria-label="关闭账号亲和" onclick="closeModal('affinityOverlay')">&times;</button></div>
+    <div class="modal af-modal" role="dialog" aria-modal="true" aria-labelledby="affinityTitle">
+      <div class="modal-header af-header">
+        <svg class="af-logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M14 10 8 21m10-11 6 11M11 24h10"/><circle cx="16" cy="7" r="4"/><circle cx="7" cy="24" r="4"/><circle cx="25" cy="24" r="4"/>
+        </svg>
+        <div class="af-title">
+          <h3 id="affinityTitle">账号亲和</h3>
+          <p>新会话优先使用绑定账号，额度用尽时自动切换到共享池。</p>
+        </div>
+        <button type="button" class="af-btn" data-af="rules" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v5h5M3.5 10a9 9 0 1 1 .7 6M12 7v5l3 2"/></svg>规则与记录
+        </button>
+        <button type="button" class="af-btn af-primary" data-af="recompute" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M21 20v-6h-6M4 10a8.3 8.3 0 0 1 15-3M20 14A8.3 8.3 0 0 1 5 17"/></svg>重新分配
+        </button>
+        <button class="modal-close" aria-label="关闭账号亲和" onclick="closeModal('affinityOverlay')">&times;</button>
+      </div>
       <div class="modal-body" id="affinityBody"></div>
+      <div id="affinityNotice" role="status"></div>
+      <dialog id="affinityEditor" aria-labelledby="afEditorTitle"></dialog>
     </div>
   </div>
   <script src="js/app/core.js?v=20261215-jimeng"></script>
@@ -998,7 +1016,7 @@
   <script src="js/app/keys.js"></script>
   <script src="js/app/accounts.js?v=20261215-jimeng"></script>
   <script src="js/app/telecom-login.js?v=20261201-session-view"></script>
-  <script src="js/app/modals.js?v=20261218"></script>
+  <script src="js/app/modals.js?v=20261219"></script>
   <script src="js/app/batch-ip.js?v=20261201-session-view"></script>
   <script src="js/app/weights.js?v=20261207-relay-weight"></script>
   <script src="js/app/capacity.js?v=20261201-relay-parity"></script>
@@ -1006,7 +1024,7 @@
   <script src="js/app/account-tokens.js?v=20261201-relay-parity"></script>
   <script src="js/app/relay-chart.js?v=20261201-session-view"></script>
   <script src="js/app/scheduler.js?v=20261218-private"></script>
-  <script src="js/app/affinity.js?v=20261218-affinity"></script>
+  <script src="js/app/affinity.js?v=20261219"></script>
   <script src="js/app/data.js?v=20261215-jimeng"></script>
 </body>
 </html>

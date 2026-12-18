@@ -16,6 +16,8 @@ accounts.json
 *.jimeng-day.json.*.tmp
 scheduler-state.json
 scheduler-state.json.tmp
+affinity-state.json
+affinity-state.json.tmp
 usage-cache.json
 data/
 tmp/

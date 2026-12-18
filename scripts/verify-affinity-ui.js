@@ -1,0 +1,195 @@
+// node scripts/verify-affinity-ui.js [截图目录]。使用临时 Chrome 配置，仅连接本机模拟 API。
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { once } = require('node:events');
+const express = require('express');
+const puppeteer = require('puppeteer-core');
+
+const targets = '南星 青岚 林溪 远川 月白 浅秋 晴"雨"&安 暮云 江枫 白露 清泉 若水 江屿 观澜'
+  .split(' ').map((label, i) => ({ name: `glm${i + 1}-${label}`, tier: i < 5 ? 'clean' : i < 7 ? 'watch' : 'calm' }));
+const names = '周南 林知秋 顾若婷 沈之舟 邵然 江夏 唐月 陈沐 宋景 夏然 何悦 韩星 徐墨 赵予 秦朗 谢清 叶初 方可 余海 周琪 江睿 徐雨 贺舟 张旭 郝雪 林柏 田天 朱淼 马辰 赵鹏 陈海雨 王时 何小满 宋南 乔明 江白 刘月 方泽 苏禾 高风'
+  .split(' ');
+const details = [5, 4, 5, 5, 4, 5, 3, 3, 3, 2, 2, 1, 1, 0].flatMap((n, i) =>
+  Array.from({ length: n }, (_, j) => {
+    const highUsage = i < 5 && j === 0;
+    const dailyTokens = highUsage ? Math.round(1800000000 / (1 + i)) : Math.round(70000000 / (i + j + 1));
+    return { account: targets[i].name, highUsage, dailyTokens, todayTokens: Math.round(dailyTokens * 0.7),
+      role: i === 3 || (i % 2 && j === 2) ? 'pinned' : highUsage ? 'high' : 'low' };
+  })).map((v, i) => ({ ...v, ip: `192.0.2.${i + 1}`, requests: 1500 - i * 23,
+    label: i === 2 ? 'research-team@example.test' : i === 37 ? '秦<乐> & "明"' : names[i] || `user${i}@example.test` }));
+const unassigned = ['编组已满', '非公司网段', '访问次数过少', '访客未满一天'].map((reason, i) =>
+  ({ reason, eligible: i === 0, label: `访客${i + 1}`, ip: `198.51.100.${i + 1}`, dailyTokens: 5200, requests: 10 }));
+
+async function verify() {
+  const out = process.argv[2];
+  if (out) fs.mkdirSync(out, { recursive: true });
+  const app = express(), writes = [], errors = [];
+  let browser, rejectNext = false;
+  const summary = { bound: details.length, visitors: details.length + 1, targets: targets.length };
+  app.use((req, res, next) => {
+    res.set('Content-Security-Policy', "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'");
+    next();
+  });
+  app.use('/api', express.json(), (req, res) => {
+    if (req.path === '/features') return res.json({ relayEnabled: true });
+    if (!req.path.startsWith('/affinity')) return res.json([]);
+    if (req.get('X-Auth-Password') !== 'fixture') return res.sendStatus(401);
+    if (req.method === 'GET') return res.json({
+      success: true, relayConfigured: true, autoEnabled: true, intervalHours: 24, targets,
+      config: { maxCohort: 5, windowDays: 7, highDailyTokens: 20000, minVisits: 5, companyPrefixes: [] },
+      current: { details, unassigned, summary }, lastRunAt: Date.now(), lastPushedAt: Date.now(), nextRunAt: Date.now() + 86400000,
+      history: [{ at: Date.now(), note: '完成自动分配', summary }]
+    });
+    writes.push([req.path, req.body]);
+    if (rejectNext) { rejectNext = false; return res.status(409).json({ error: '模拟推送失败' }); }
+    if (req.path === '/affinity/pin') {
+      const v = details.find(v => v.ip === req.body.ip);
+      if (!v) return res.sendStatus(400);
+      v.account = req.body.account || targets[0].name;
+      v.role = req.body.account ? 'pinned' : 'low';
+    }
+    res.json({ success: true, changed: true, pinned: !!req.body.account, pushed: true, summary });
+  });
+  app.use(express.static(path.resolve(__dirname, '../public')));
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    browser = await puppeteer.launch({ headless: true, executablePath: process.env.PUPPETEER_EXECUTABLE_PATH ||
+      (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium') });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    page.on('pageerror', err => errors.push(err.message));
+    await page.evaluateOnNewDocument(() => {
+      if (location.hostname === '127.0.0.1') localStorage.setItem('glm_pwd', 'fixture');
+    });
+    const click = selector => page.click(selector);
+    const open = async () => {
+      await page.goto(`http://127.0.0.1:${server.address().port}/`);
+      await page.waitForSelector('#affinityBtn', { visible: true });
+      await click('#affinityBtn');
+      await page.waitForSelector('.af-person', { visible: true });
+      await page.evaluate(() => Promise.all(document.querySelector('.af-modal').getAnimations().map(a => a.finished)));
+    };
+    const checkLayout = async name => {
+      const overflow = await page.evaluate(() => Array.from(document.querySelectorAll(
+        'html,#affinityOverlay,.af-modal,.af-header,#affinityBody,.af-board,.af-toolbar,.af-grid,.af-group,#affinityEditor[open]'
+      )).filter(el => el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().right > innerWidth + 1)
+        .map(el => [el.id || el.className, el.scrollWidth, el.clientWidth]));
+      if (out) await page.screenshot({ path: path.join(out, name + '.png') });
+      assert.deepEqual(overflow, [], name + ' 存在横向溢出');
+      const overlap = await page.$$eval('.af-grid > *', cards => {
+        const rects = cards.map(card => card.getBoundingClientRect());
+        return rects.some((a, i) => rects.slice(0, i).some(b =>
+          a.top < b.bottom && b.top < a.bottom && a.left < b.right && b.left < a.right));
+      });
+      assert.equal(overlap, false, name + ' 网格中的卡片重叠');
+    };
+    await page.setViewport({ width: 1440, height: 960 });
+    await open();
+    assert.equal(await page.$$eval('.af-group', groups => groups.length), targets.length);
+    for (const theme of ['dark', 'claude', 'light']) {
+      await page.evaluate(theme => applyTheme(theme), theme);
+      await checkLayout(theme);
+    }
+
+    const ip = details[1].ip, row = `.af-person[data-ip="${ip}"]`;
+    const save = async (route, payload) => {
+      const n = writes.length;
+      await click('[data-af=save]');
+      await page.waitForSelector('#affinityEditor[open]', { hidden: true });
+      await page.waitForSelector('.af-grid .af-person', { visible: true });
+      assert.deepEqual(writes.slice(n), [[route, payload]]);
+    };
+    const verifyBinding = async (i, pinned) => {
+      await page.waitForFunction((row, group, pinned) => {
+        const el = document.querySelector(row);
+        return el?.closest('.af-group')?.dataset.group === group && el.classList.contains('af-pinned') === pinned;
+      }, {}, row, targets[i].name, pinned);
+    };
+    // 用鼠标真实触发 HTML 拖放，确保按钮、拖柄和卡片之间的命中测试生效。
+    const center = selector => page.$eval(selector, el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [x + width / 2, y + height / 2];
+    });
+    const drag = async (from, to, target) => {
+      await page.mouse.move(...await center(from + ' .af-handle'));
+      await page.mouse.down();
+      await page.mouse.move(...await center(to), { steps: 25 });
+      await page.mouse.up();
+      await page.waitForSelector('#afTarget', { visible: true });
+      assert.equal(await page.$eval('#afTarget', el => el.value), target.name);
+    };
+    await drag(row, '.af-group:nth-child(2) .af-group-title', targets[1]);
+    assert.equal(writes.length, 0);
+    assert.equal(await page.$eval('#afTarget', (select, name) =>
+      [...select.options].find(o => o.value === name).disabled, targets[3].name), true);
+    await checkLayout('edit');
+    await save('/affinity/pin', { ip, account: targets[1].name });
+    await verifyBinding(1, true);
+
+    await click('[data-tab=pins]');
+    assert.equal(await page.$$eval('.af-person', els => els.length), details.filter(v => v.role === 'pinned').length);
+    assert.equal(await page.$('.af-person:not(.af-pinned)'), null);
+    await page.type('.af-search input', details[1].label);
+    assert.deepEqual(await page.$$eval('.af-person', els => els.map(el => el.dataset.ip)), [ip]);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$eval('.af-search input', el => el.value), '');
+    await click('.af-index button:nth-child(2)');
+    assert.equal(await page.$$eval('.af-group', els => els.length), targets.length);
+    await click(row + ' [data-af=edit]');
+    await page.select('#afTarget', targets[6].name);
+    await save('/affinity/pin', { ip, account: targets[6].name });
+    await verifyBinding(6, true);
+    await click(row + ' [data-af=pin]');
+    await save('/affinity/pin', { ip, account: null });
+    await verifyBinding(0, false);
+    await click('[data-af=recompute]');
+    await save('/affinity/recompute', {});
+    await click('[data-af=rules]');
+    assert.match(await page.$eval('#affinityEditor', el => el.innerText), /完成自动分配/);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#affinityEditor[open]', { hidden: true });
+    await click('[data-tab=shared]');
+    assert.equal(await page.$$eval('.af-person', els => els.length), unassigned.length);
+    assert.equal(await page.$$eval('.af-user:disabled', els => els.length), 3);
+
+    await checkLayout('shared');
+    await drag('.af-person:first-child', '.af-index button:first-child', targets[0]);
+    await click('[data-af=cancel]');
+    assert.equal(writes.length, 4);
+    await click('[data-tab=all]');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'affinityBtn');
+    assert.equal(await page.$eval('#affinityBody', el => el.innerHTML), '');
+    await page.setViewport({ width: 1024, height: 768 });
+    await open();
+    await checkLayout('tablet');
+    await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+    await open();
+    await checkLayout('mobile');
+    await page.tap(row + ' [data-af=edit]');
+    await page.select('#afTarget', targets.at(-1).name);
+    if (out) await new Promise(resolve => setTimeout(resolve, 350)); // 等待手机触摸高亮淡出
+    await checkLayout('mobile-edit');
+    rejectNext = true;
+    await page.tap('[data-af=save]');
+    await page.waitForSelector('#affinityEditor[open] .af-error:not(:empty)', { visible: true });
+    assert.equal(await page.$eval('.af-error', el => el.textContent), '模拟推送失败');
+    await verifyBinding(0, false);
+    assert.deepEqual(writes.at(-1), ['/affinity/pin', { ip, account: targets.at(-1).name }]);
+    await save('/affinity/pin', { ip, account: targets.at(-1).name });
+    await verifyBinding(targets.length - 1, true);
+    await page.setViewport({ width: 320, height: 650, isMobile: true, hasTouch: true });
+    await checkLayout('narrow');
+    assert.deepEqual(errors, []);
+    console.log('通过亲和看板验证（拖放、点选、解除固定、重排、失败回退、三主题与手机布局）');
+  } finally {
+    await browser?.close();
+    server.close();
+  }
+}
+
+verify().catch(error => { console.error(error); process.exitCode = 1; });

@@ -49,7 +49,7 @@ function harness({ admin = true, enabled = true, subscriptions = [], localItems 
         setTimeout(fn, ms) { const id = ++nextTimer; timers.set(id, { fn, at: now + ms }); return id; },
         clearTimeout(id) { timers.delete(id); }, setInterval(fn, ms) { intervals.set(ms, fn); }, clearInterval() {},
         isGlmPeakNow: () => false, canViewRelayActivity: () => false, activityApplyVisibility() {},
-        loadWeights() {}, resetSchedulerView() {}, resetRelayChart() {}, resetTelecomLogin() {},
+        loadWeights() {}, resetSchedulerView() {}, resetAffinityView() {}, resetRelayChart() {}, resetTelecomLogin() {},
         relayChartOnClose() {}, stopBatchIpPoll() {}, stopTelecomLogin() {}, invalidateRelayMgmt() {}, exitMgmtIpSelect() {},
         fmtTokensMB: n => String(n),
         fetch: async (url, options) => {
