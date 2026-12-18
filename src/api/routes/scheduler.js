@@ -5,6 +5,13 @@ const { readAccounts } = require('../accounts');
 const store = require('../../scheduler/store');
 const service = require('../../scheduler/service');
 const modelPolicy = require('../../scheduler/glm-model-policy');
+
+async function glmRelay() {
+    const relay = await service.telemetry();
+    if (relay.glm_flash_version !== 1 || !relay.weight_sync_enabled) throw new Error('请先升级中转站并开启权重同步');
+    return relay;
+}
+
 module.exports = function(app) {
     app.get('/api/scheduler', checkAuth, async function(req, res) {
         try {
@@ -22,8 +29,7 @@ module.exports = function(app) {
     app.put('/api/scheduler/glm-models', express.json(), checkAuth, async function(req, res) {
         try {
             const policy = modelPolicy.validate(req.body, readAccounts(), store.read().config);
-            const relay = await service.telemetry();
-            if (relay.glm_flash_version !== 1 || !relay.weight_sync_enabled) throw new Error('请先升级中转站并开启权重同步');
+            await glmRelay();
             store.update(s => {
                 s.glmModelPolicy = policy;
                 if (!s.controllerId) s.controllerId = require('crypto').randomUUID();
@@ -31,6 +37,21 @@ module.exports = function(app) {
             const choices = Object.values(policy.accounts);
             const count = c => choices.filter(x => x === c).length;
             store.event('glm-model', '智谱模型策略已保存：自动 ' + count('auto') + ' · 降级 Flash ' + count('flash') + ' · 原映射 ' + count('original'));
+            await service.push();
+            res.json(service.status());
+        } catch (e) { res.status(400).json({ error: e.message }); }
+    });
+    app.put('/api/scheduler/glm-models/private-group', checkAuth, express.json(), async function(req, res) {
+        try {
+            const excluded = req.body?.excluded;
+            if (typeof excluded !== 'boolean') throw new Error('请选择是否排除 private 分组');
+            const relay = await glmRelay();
+            let changed;
+            store.update(s => {
+                changed = modelPolicy.updatePrivateGroup(s, readAccounts(), relay, excluded);
+                if (!s.controllerId) s.controllerId = require('crypto').randomUUID();
+            });
+            store.event('glm-model', '智谱套餐' + (excluded ? '排除' : '取消排除') + ' private 分组，变更 ' + changed + ' 个渠道');
             await service.push();
             res.json(service.status());
         } catch (e) { res.status(400).json({ error: e.message }); }

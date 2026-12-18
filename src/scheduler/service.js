@@ -9,7 +9,7 @@ const { concurrencyCeiling, resetAllowed } = require('./adaptation');
 const { httpGetJSON } = require('../lib/http');
 const { poolDemand } = require('./demand');
 const { accountType, roleFor, editableConfig } = require('./account-types');
-const { boundChannelCapacity, defaultChannelMode } = require('./channels');
+const { matchKey, boundChannelCapacity, defaultChannelMode } = require('./channels');
 const { usedToday } = require('./card-usage');
 
 const LEASE_MS = 180000;
@@ -29,9 +29,6 @@ function supportsCardInventory(account, config) {
     // policy below only ever matches GLM accounts.
     if ((account.platform || 'glm') === 'minimax') return true;
     return !account.teamEdition && glmModels.eligible(account, config);
-}
-function matchKey(names, name) {
-    return names.filter(n => n && name.startsWith(n)).sort((a, b) => b.length - a.length)[0];
 }
 async function telemetry() {
     if (!config.relayEnabled) throw new Error('请配置 SUB2API_BASE_URL');
@@ -152,7 +149,7 @@ async function push() {
         const state = store.read();
         if (state.controllerId && (!envelope.data || envelope.data.controller_id !== state.controllerId)) throw new Error('中转站的权重源未指向本监控服务，请检查权重同步地址');
         if (state.config.enabled && (!envelope.data || envelope.data.protocol_version !== 2 || !envelope.data.managed)) throw new Error('中转站尚未接管所选账号，请检查名称匹配和权重同步地址');
-        if (state.glmModelPolicy && envelope.data?.glm_flash_version !== 1) throw new Error('中转站尚未确认智谱模型策略');
+        if ((state.glmModelPolicy || state.glmFlashExclusions) && envelope.data?.glm_flash_version !== 1) throw new Error('中转站尚未确认智谱模型策略');
         lastPush = { synced: true, at: Date.now(), ...envelope.data };
         try { await telemetry(); } catch (_) { /* sync acknowledgment remains valid */ }
     } catch (e) { lastPush = { synced: false, at: Date.now(), message: e.message }; }
@@ -259,8 +256,9 @@ function status() {
         validCards(a, Date.now()).forEach(c => { resetCards[c.type]++; resetCards.total++; });
     });
     resetCards.usedToday = usedToday(state.journal, Date.now());
-    let appliedFallback = null;
+    let appliedFallback = null, glmPrivateGroup = null;
     if (snapshot && Date.now() - snapshotAt < 90000) {
+        glmPrivateGroup = glmModels.privateGroupStatus(state, accounts, snapshot);
         appliedFallback = { paid: false, dilution: false };
         snapshot.accounts.forEach(a => {
             const key = matchKey(accounts.map(a => a.name), a.name);
@@ -277,7 +275,7 @@ function status() {
         });
     }
     return { glmModelPolicy: glmModels.normalize(state.glmModelPolicy, accounts, state.config), tokenForecast: forecast.result(Date.now()), config: editableConfig(state.config, accounts), plan: state.plan || null, events: state.events, lastPush, integrationError,
-        appliedFallback, observedAt: snapshotAt, resetCards, channelCapacitySupported: !!(snapshot && snapshot.smart_channel_capacity_version >= 1),
+        glmPrivateGroup, appliedFallback, observedAt: snapshotAt, resetCards, channelCapacitySupported: !!(snapshot && snapshot.smart_channel_capacity_version >= 1),
         connected: !!snapshot && snapshot.smart_scheduler_version === 2 && Date.now() - snapshotAt < 90000,
         syncConfigured: !!config.schedulerSyncToken && config.relayEnabled,
         candidates: accounts.map((a, index) => ({ name: a.name, index, platform: a.platform || 'glm', teamEdition: !!a.teamEdition,

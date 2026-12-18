@@ -26,6 +26,8 @@
 | GET  | `/api/model-usage/:index?period=today\|7d\|30d` | - | 用量曲线(智谱当日/7/30 天;千问、MiniMax、阶跃与 ZenMux 7/30 天,阶跃纵轴为积分,ZenMux 按模型明细) |
 | GET  | `/api/expire[/:index]` | - | 订阅到期时间(24 小时缓存) |
 | GET  | `/api/weights` | 可选密码 | 公开账号 token 分配权重(0~10,纯读缓存) |
+| GET | `/api/scheduler` | ✅ | 智能调度状态。`glmPrivateGroup` 返回匹配渠道数 `total` 和已配置排除的渠道数 `excluded`，缺少可用快照时为 `null` |
+| PUT | `/api/scheduler/glm-models/private-group` | ✅ | 提交 `{"excluded":true}` 批量排除 private 分组，传 `false` 取消。仅影响当前匹配的智谱套餐渠道，返回调度状态及同步回执 |
 | GET  | `/api/console-url/:index` | ✅ | 控制台免登录直达地址(智谱/MiniMax,配合油猴脚本) |
 | GET  | `/api/relay/activity` | ✅ | 中转站实时调度快照(占用/排队 + 近跑模型,代理中转站 `/api/user-activity-snapshot`,10s 缓存);`SUB2API_BASE_URL` 未配置时返回 404 |
 | GET  | `/api/relay/usage` | ✅ | 中转站今日用量榜单(站内 + 外部资源合并、按模型明细,代理 `/api/user-usage-snapshot`,4 分钟缓存,`force=1` 旁路);`SUB2API_BASE_URL` 未配置时返回 404 |

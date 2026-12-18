@@ -228,6 +228,12 @@ function glmPolicyForm() {
   return '<div class="schedule-guards"><h4>智谱 Coding Plan 模型</h4>'
     + '<p class="schedule-help">按订阅选择模型映射。自动判断：周水位内用原模型，周用量高出工作水位达到阈值后降级 Flash 保护额度；账号正在高速消耗（含自动判定与手动高速）时保持原映射，尽快烧完余量后用卡重置。降级 Flash / 原映射 为固定该账号的映射。额度耗尽或数据待确认时按 Flash 保护。</p>'
     + '<label class="schedule-glm-lead" title="自动判断的降级触发点：周用量高出工作水位多少个百分点时切换 Flash。负值提前降级、更省周额度，正值延后降级、原模型用得更久">自动降级阈值：周用量高出工作水位 <input aria-label="自动降级阈值" type="number" min="-50" max="50" step="1" value="' + lead + '" onchange="setGLMLead(this.value)"> 个百分点时降级 Flash（-50～50）</label>'
+    + '<div class="schedule-glm-private" role="group" aria-label="排除 private 分组">'
+    + '<div><b>排除 private 分组</b><span id="glmPrivateCount"></span></div>'
+    + '<div><button type="button" class="btn-default" id="glmPrivateOn" disabled onclick="setGLMPrivateGroup(true)">全部排除</button>'
+    + '<button type="button" class="btn-default" id="glmPrivateOff" disabled onclick="setGLMPrivateGroup(false)">全部取消</button></div>'
+    + '<p>排除后，private 请求保留原映射。取消后，跟随各账号的模型策略。点击即保存。</p>'
+    + '<span id="glmPrivateFeedback" role="status"></span></div>'
     + '<div class="schedule-glm-choices">' + accounts.map(function(a) {
       var flash = (a.channels || []).some(function(ch) { return ch.glmFlash === true; });
       var choice = draft.accounts[a.name] || 'auto';
@@ -245,10 +251,45 @@ function setGLMLead(value) {
   var n = Number(value);
   if (Number.isFinite(n)) glmPolicyDraft.flashLead = Math.max(-50, Math.min(50, n));
 }
+function renderGLMPrivateGroup() {
+  var count = document.getElementById('glmPrivateCount');
+  if (!count || !schedulerState) return;
+  var group = schedulerState.glmPrivateGroup;
+  count.textContent = !group ? '等待中转站同步' : !group.total ? '未匹配到套餐渠道'
+    : '已排除 ' + group.excluded + ' / ' + group.total + ' 个渠道';
+  document.getElementById('glmPrivateOn').disabled = schedulerBusy || !group || group.excluded === group.total;
+  document.getElementById('glmPrivateOff').disabled = schedulerBusy || !group || !group.excluded;
+}
+async function setGLMPrivateGroup(excluded) {
+  if (schedulerBusy) return;
+  var session = captureAdminSession(), feedback = document.getElementById('glmPrivateFeedback');
+  schedulerBusy = true;
+  renderGLMPrivateGroup();
+  feedback.textContent = '正在同步到中转站…';
+  feedback.classList.remove('schedule-warn');
+  try {
+    // Keep any unsaved model choices and threshold in the form.
+    var data = await schedulerRequest('/glm-models/private-group', 'PUT', { excluded: excluded });
+    if (!isCurrentAdminSession(session)) return;
+    schedulerState = data;
+    renderSchedulerDecisions();
+    var push = data.lastPush || {};
+    feedback.textContent = push.synced ? '中转站已确认同步。' : '已保存，' + (push.message || '等待中转站同步。');
+    feedback.classList.toggle('schedule-warn', !push.synced);
+  } catch (e) {
+    if (isCurrentAdminSession(session)) {
+      feedback.textContent = e.message;
+      feedback.classList.add('schedule-warn');
+    }
+  } finally {
+    if (isCurrentAdminSession(session)) { schedulerBusy = false; renderGLMPrivateGroup(); }
+  }
+}
 async function saveGLMPolicy() {
   if (schedulerBusy) return;
   var session = captureAdminSession();
   schedulerBusy = true;
+  renderGLMPrivateGroup();
   try {
     var names = {};
     schedulerState.candidates.forEach(function(a) { if (a.glmModelEligible) names[a.name] = true; });
@@ -263,7 +304,7 @@ async function saveGLMPolicy() {
     var push = schedulerState.lastPush || {};
     schedulerFeedback(push.synced ? '模型策略已同步，中转站执行 Flash 的渠道数为 ' + push.glm_flash_channels + '。' : '模型策略已保存，' + (push.message || '等待中转站同步。'), push.synced);
   } catch (e) { if (isCurrentAdminSession(session)) schedulerFeedback(e.message); }
-  finally { if (isCurrentAdminSession(session)) schedulerBusy = false; }
+  finally { if (isCurrentAdminSession(session)) { schedulerBusy = false; renderGLMPrivateGroup(); } }
 }
 function renderSchedulerForm() {
   var c = schedulerDraft;
@@ -377,12 +418,14 @@ async function saveScheduler(enabled) {
     if (isCurrentAdminSession(session)) {
       schedulerBusy = false;
       document.querySelectorAll('#schedulerBody button').forEach(function(b) { b.disabled = false; });
+      renderGLMPrivateGroup();
     }
   }
 }
 function renderSchedulerDecisions() {
   var box = document.getElementById('scheduleDecisionRows');
   if (!box || !schedulerState) return;
+  renderGLMPrivateGroup();
   var applied = document.getElementById('glmPolicyApplied');
   if (applied) {
     var channels = schedulerState.candidates.filter(function(a) { return a.glmModelEligible; }).flatMap(function(a) { return a.channels; });

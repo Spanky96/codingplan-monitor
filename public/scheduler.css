@@ -141,3 +141,11 @@
 .schedule-glm-lead input { width:70px; flex:none; margin:0; }
 #glmPolicyApplied { display:block; color:var(--text-mute); margin-top:8px; }
 .schedule-guards button { margin-top:12px; }
+.schedule-glm-private { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; margin:14px 0; padding:12px; background:var(--glass-soft); border:1px solid var(--line); border-radius:8px; font-size:12px; }
+.schedule-glm-private>div { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+.schedule-glm-private>div>span,.schedule-glm-private p { font-size:11px; color:var(--text-mute); line-height:1.6; }
+.schedule-glm-private button { margin:0; font-size:11px; padding:6px 10px; border-radius:6px; }
+.schedule-glm-private button:disabled { pointer-events:none; }
+#glmPrivateFeedback { width:100%; color:var(--accent); font-size:11px; }
+#glmPrivateFeedback:empty { display:none; }
+#glmPrivateFeedback.schedule-warn { color:var(--warn); }

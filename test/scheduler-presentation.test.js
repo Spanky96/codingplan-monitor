@@ -112,6 +112,39 @@ test('model policy renders one mapping choice per subscription and records the p
     assert.equal(c.glmPolicyDraft.accounts.B, 'original');
 });
 
+test('private group controls reflect partial exclusions and save independently of the draft', async () => {
+    const c = context();
+    const elements = {
+        glmPrivateCount: {}, glmPrivateOn: {}, glmPrivateOff: {},
+        glmPrivateFeedback: { classList: { remove() {}, toggle() {}, add() {} } }
+    };
+    c.document.getElementById = id => elements[id];
+    c.captureAdminSession = () => 1;
+    c.isCurrentAdminSession = session => session === 1;
+    const draft = { accounts: { A: 'original' }, flashLead: -3 };
+    c.glmPolicyDraft = draft;
+    assert.match(c.glmPolicyForm(), /排除 private 分组/);
+    c.renderGLMPrivateGroup();
+    assert.ok(elements.glmPrivateOn.disabled && elements.glmPrivateOff.disabled);
+    c.schedulerState.glmPrivateGroup = { total: 14, excluded: 10 };
+    c.renderGLMPrivateGroup();
+    assert.match(elements.glmPrivateCount.textContent, /10 \/ 14/);
+    assert.ok(!elements.glmPrivateOn.disabled && !elements.glmPrivateOff.disabled);
+    const requests = [];
+    c.schedulerRequest = async (url, method, body) => {
+        requests.push([url, method, JSON.stringify(body)]);
+        return { glmPrivateGroup: { total: 14, excluded: body.excluded ? 14 : 0 }, lastPush: { synced: body.excluded } };
+    };
+    for (const excluded of [false, true]) {
+        await c.setGLMPrivateGroup(excluded);
+        assert.deepEqual(requests.at(-1), ['/glm-models/private-group', 'PUT', JSON.stringify({ excluded })]);
+        assert.equal(elements.glmPrivateOn.disabled, excluded);
+        assert.equal(elements.glmPrivateOff.disabled, !excluded);
+        assert.match(elements.glmPrivateFeedback.textContent, excluded ? /已确认同步/ : /等待中转站同步/);
+        assert.deepEqual(c.glmPolicyDraft, { accounts: { A: 'original' }, flashLead: -3 });
+    }
+});
+
 test('changing an account type keeps deselected accounts out and respects mixed and paused channels', () => {
     const c = context();
     c.schedulerRenderAtScroll = () => {};

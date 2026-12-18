@@ -1,5 +1,9 @@
 'use strict';
 
+function matchKey(names, name) {
+    return names.filter(n => n && name.startsWith(n)).sort((a, b) => b.length - a.length)[0];
+}
+
 // On a mixed account keep the relay's native and replacement endpoints separate.
 function defaultChannelMode(role, suggestedMode, hasReplacement) {
     if (role === 'dilution' && !hasReplacement) return 'fallback';
@@ -40,4 +44,4 @@ function boundChannelCapacity(modes, capacities, ceiling) {
     }
     return result;
 }
-module.exports = { defaultChannelMode, channelModes, channelCounts, boundChannelCapacity };
+module.exports = { matchKey, defaultChannelMode, channelModes, channelCounts, boundChannelCapacity };

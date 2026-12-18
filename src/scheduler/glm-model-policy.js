@@ -1,10 +1,13 @@
 'use strict';
 const { windowsOf } = require('./planner');
 const { accountType } = require('./account-types');
+const { matchKey } = require('./channels');
 const { weeklyLead, FLASH_LEAD } = require('./adaptation');
 const { fastBurn } = require('./priority');
 
 const CHOICES = ['auto', 'flash', 'original'];
+// The weight snapshot has no group names. This relay's private group is #3.
+const PRIVATE_GROUP_ID = 3;
 // The automatic trigger is adjustable: Flash starts this many percentage points
 // past the work waterline. Negative values downgrade early to spare quota,
 // positive ones hold the original mapping longer; the old default was +5.
@@ -87,6 +90,50 @@ function mappingDecisions(state, accounts, getUsage, now) {
     return { glm_flash: targets, glm_flash_rules: rules, glm_flash_edit_version: 1, glm_flash_exclusions: exclusions };
 }
 
+function setChannelGroups(state, channelID, subscription, groups) {
+    const entries = state.glmFlashExclusions || (state.glmFlashExclusions = {});
+    if (groups.length) entries[channelID] = { subscription, group_ids: [...new Set(groups)].sort((a, b) => a - b) };
+    else delete entries[channelID];
+}
+
+// Read the same per-channel exceptions the relay edits. A separate global flag
+// would miss existing exclusions and overwrite later edits on the relay.
+function privateGroupChannels(state, accounts, relay) {
+    const names = accounts.map(a => a.name);
+    const plans = new Set(accounts.filter(a => eligible(a, state.config)).map(a => a.name));
+    const channels = new Map();
+    for (const ch of relay.accounts) {
+        if (!Number.isSafeInteger(ch.id) || ch.id <= 0 || typeof ch.name !== 'string') continue;
+        if (ch.platform && !['anthropic', 'zhipu', 'glm'].includes(ch.platform)) continue;
+        // Resolve the longest prefix before checking eligibility (e.g. glm1 vs paid glm10).
+        const subscription = ch.matched_key || matchKey(names, ch.name.trim());
+        if (!plans.has(subscription)) continue;
+        const entry = state.glmFlashExclusions?.[ch.id];
+        const groups = entry?.subscription === subscription ? entry.group_ids : [];
+        channels.set(ch.id, { subscription, groups, excluded: groups.includes(PRIVATE_GROUP_ID) });
+    }
+    return channels;
+}
+
+function privateGroupStatus(state, accounts, relay) {
+    if (relay.glm_flash_version !== 1 || !relay.weight_sync_enabled) return null;
+    const channels = privateGroupChannels(state, accounts, relay);
+    return { total: channels.size, excluded: [...channels.values()].filter(ch => ch.excluded).length };
+}
+
+function updatePrivateGroup(state, accounts, relay, excluded) {
+    const channels = privateGroupChannels(state, accounts, relay);
+    if (!channels.size) throw new Error('未匹配到智谱套餐渠道，请检查中转站权重同步');
+    let changed = 0;
+    for (const [id, ch] of channels) {
+        if (ch.excluded === excluded) continue;
+        const groups = excluded ? [...ch.groups, PRIVATE_GROUP_ID] : ch.groups.filter(g => g !== PRIVATE_GROUP_ID);
+        setChannelGroups(state, id, ch.subscription, groups);
+        changed++;
+    }
+    return changed;
+}
+
 // A relay edits one subscription mode and/or one channel's group exceptions.
 // Keep exceptions independent of full-policy saves by existing monitor consoles.
 function updateChannelPolicy(state, accounts, change) {
@@ -100,11 +147,7 @@ function updateChannelPolicy(state, accounts, change) {
         throw new Error('排除分组必须为有效的分组 ID');
     if (mode !== undefined) settings.accounts[subscription] = mode;
     state.glmModelPolicy = validate(settings, accounts, state.config);
-    if (groups !== undefined) {
-        const entries = state.glmFlashExclusions || (state.glmFlashExclusions = {});
-        if (groups.length) entries[channelID] = { subscription, group_ids: [...new Set(groups)].sort((a, b) => a - b) };
-        else delete entries[channelID];
-    }
+    if (groups !== undefined) setChannelGroups(state, channelID, subscription, groups);
 }
 
 function targets(state, accounts, getUsage, now) {
@@ -145,4 +188,5 @@ function validate(settings, accounts, config) {
     return { accounts: result, flashLead };
 }
 
-module.exports = { original, eligible, normalize, validate, targets, mappingDecisions, updateChannelPolicy, autoNames, LEAD_MIN, LEAD_MAX };
+module.exports = { original, eligible, normalize, validate, targets, mappingDecisions, updateChannelPolicy,
+    privateGroupStatus, updatePrivateGroup, autoNames, LEAD_MIN, LEAD_MAX };
