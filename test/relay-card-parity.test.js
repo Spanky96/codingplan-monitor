@@ -24,7 +24,7 @@ function deferred() {
     return { promise, resolve };
 }
 
-function harness({ admin = true, enabled = true, subscriptions = [], localItems = [], routes = {} } = {}) {
+function harness({ admin = true, enabled = true, subscriptions = [], localItems = [], routes = {}, search = '' } = {}) {
     let now = start, nextTimer = 0;
     const elements = new Map(), events = new Map(), timers = new Map(), intervals = new Map(), calls = [];
     const storage = new Map(admin ? [['glm_pwd', 'test-auth']] : []);
@@ -39,12 +39,13 @@ function harness({ admin = true, enabled = true, subscriptions = [], localItems 
         return elements.get(id);
     };
     const document = { hidden: false, body: el('body'), createElement: () => el('created'), getElementById: el,
-        querySelectorAll: () => [], addEventListener: (event, listener) => events.set(event, listener) };
+        querySelectorAll: () => [], querySelector: () => [...elements.values()].find(e => e.id.endsWith('Overlay') && e.classList.contains('active')),
+        addEventListener: (event, listener) => events.set(event, listener) };
     const ui = vm.createContext({
         Date: class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } },
         localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
         document, window: { addEventListener: (event, listener) => events.set(event, listener) },
-        API_PREFIX: '', FEATURES: { relayEnabled: false }, _usageCharts: {},
+        API_PREFIX: '', FEATURES: { relayEnabled: false }, _usageCharts: {}, location: { search }, URLSearchParams,
         setTimeout(fn, ms) { const id = ++nextTimer; timers.set(id, { fn, at: now + ms }); return id; },
         clearTimeout(id) { timers.delete(id); }, setInterval(fn, ms) { intervals.set(ms, fn); }, clearInterval() {},
         isGlmPeakNow: () => false, canViewRelayActivity: () => false, activityApplyVisibility() {},
@@ -508,4 +509,56 @@ test('local accounts and imported subscriptions share one weight dialog whose pr
     await turn();
     exhausted.ui.openRelayWeightConfig(spent.key);
     assert.match(exhausted.el('rw_base_info').textContent, /有额度窗口已耗尽，最终权重恒为 0$/);
+});
+
+test('a shortcut opens the matching guest detail once after a successful list, independent of filters', async () => {
+    const target = sample('r_yym', [], { hasUserUsage: true, privacyMasked: true, name: 'OpenAI2' });
+    const items = [sample('r_other', [], { hasUserUsage: true }), target];
+    const wait = deferred();
+    const { ui, el, calls } = harness({ admin: false, search: '?foo=x&detail=106', subscriptions: items,
+        routes: { [base + '/usage?detail=106']: () => wait.promise } });
+    const opened = [];
+    ui.createRelayUserUsageView = key => ({ sync(masked) { opened.push({ key, masked }); }, destroy() {} });
+    ui._filterPlatforms = ['glm'];
+    await turn();
+    assert.equal(ui.relayDetailKey, null);
+    wait.resolve(response({ items, detailKey: target.key }));
+    await turn();
+    assert.equal(ui.relayDetailKey, target.key);
+    assert.equal(el('modalTitle').textContent, 'OpenAI2');
+    assert.ok(opened.length && opened.every(r => r.key === target.key && r.masked));
+    ui.closeModal('modalOverlay');
+    await ui.loadRelayUsage();
+    assert.equal(ui.relayDetailKey, null);
+    assert.equal(el('modalOverlay').classList.contains('active'), false);
+    assert.equal(calls.filter(r => r.url.startsWith(base + '/usage?') && r.url.includes('detail=')).length, 1);
+});
+
+test('shortcut ignores malformed, inaccessible and superseded targets and never replaces an active dialog', async () => {
+    const row = sample('r_target', [], { hasUserUsage: true });
+    for (const search of ['?detail=0106', '?detail=106&detail=107', '?detail=106%26force%3D1', '?detail=9007199254740992']) {
+        const { ui, calls } = harness({ search });
+        await turn();
+        assert.equal(ui.relayDetailKey, null);
+        assert.ok(!calls.some(r => r.url.startsWith(base + '/usage?') && r.url.includes('detail=')));
+    }
+    for (const change of [{ isPublic: false }, { hasUserUsage: false }, { key: 'other' }, { busy: true }]) {
+        const { ui, el } = harness({ search: '?detail=106', admin: false,
+            routes: { [base + '/usage?detail=106']: () => response({ items: [{ ...row, ...change }], detailKey: row.key }) } });
+        if (change.busy) el('modalOverlay').classList.add('active');
+        await turn();
+        assert.equal(ui.relayDetailKey, null);
+        assert.equal(el('modalOverlay').classList.contains('active'), !!change.busy);
+    }
+    const wait = deferred();
+    const { ui } = harness({ search: '?detail=106', routes: {
+        [base + '/usage?detail=106']: () => wait.promise,
+        [base + '/usage?force=1&detail=106']: () => response({ items: [] })
+    } });
+    await turn();
+    await ui.loadRelayUsage(true);
+    wait.resolve(response({ items: [row], detailKey: row.key }));
+    await turn();
+    assert.equal(ui.relayDetailKey, null);
+    assert.equal(ui.relayRequestedDetail, '');
 });

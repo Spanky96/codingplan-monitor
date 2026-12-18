@@ -190,7 +190,12 @@ function registerMonitoring(app, store, usage, details) {
         // Re-check after I/O so an unlinked row cannot reappear from an in-flight request.
         const current = store.list().filter(row => visible(row) && readings.has(row.key));
         const masked = !admin && privacy.forcedPrivacy({ headers: req.headers, socket: req.socket, connection: req.connection });
-        res.json({ items: dashboardRecords(current, readings, { admin, masked, details: isLan(req) ? details : null }) });
+        const items = dashboardRecords(current, readings, { admin, masked, details: isLan(req) ? details : null });
+        // Resolve a shortcut only against this viewer's eligible dashboard rows.
+        // Keep the subscription IDs out of the payload and the report endpoint.
+        const target = typeof req.query.detail === 'string' ? subscriptionId(req.query.detail) : NaN;
+        const match = isId(target) && items.find((item, i) => item.hasUserUsage && current[i].id === target);
+        res.json({ items, ...(match && { detailKey: match.key }) });
     }));
 }
 

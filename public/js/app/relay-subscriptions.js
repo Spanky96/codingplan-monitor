@@ -14,6 +14,13 @@ var relayTelemetryRequest = 0, relayTelemetryPending = false, relayTelemetryStar
 var relayTelemetryExpiry = null, relayDetailKey = null;
 var relayUserUsageView = null;
 var _relayWeightEditKey = null;
+// Read once per page load. A failed request or expired session can retry, but
+// closing the detail must not make the next background poll reopen it.
+var relayRequestedDetail = (function() {
+  if (typeof location === 'undefined' || !location.search) return '';
+  var ids = new URLSearchParams(location.search).getAll('detail');
+  return ids.length === 1 && /^[1-9]\d*$/.test(ids[0]) && Number.isSafeInteger(Number(ids[0])) ? ids[0] : '';
+})();
 
 function resetRelayTelemetry() {
   relayTelemetryRequest++;
@@ -109,7 +116,9 @@ async function loadRelayUsage(force) {
   scheduleRelayUsageBoundary();
   function current() { return request === relayUsageRequest && isCurrentAdminSession(session); }
   try {
-    var response = await fetchRelayDashboard('/usage' + (force && admin ? '?force=1' : ''), {}, readRelayResponse);
+    var query = force && admin ? '?force=1' : '';
+    if (relayRequestedDetail) query += (query ? '&' : '?') + 'detail=' + relayRequestedDetail;
+    var response = await fetchRelayDashboard('/usage' + query, {}, readRelayResponse);
     if (!current()) return;
     if ((response.status === 401 || response.status === 429) && admin) { logoutAdmin(); return; }
     if (response.status === 403 || response.status === 503) applyRelayMembership([]);
@@ -130,6 +139,13 @@ async function loadRelayUsage(force) {
       renderCards(accountsData);
       scheduleRelayUsageBoundary();
       pollRelayTelemetry();
+      if (relayRequestedDetail && relayUsageState === 'ready') {
+        relayRequestedDetail = '';
+        if (data.detailKey && !document.querySelector('.modal-overlay.active') &&
+            relayVisibleUsage().some(function(item) { return item.key === data.detailKey && item.hasUserUsage === true; })) {
+          openRelaySubscriptionDetail(data.detailKey);
+        }
+      }
     }
   }
 }

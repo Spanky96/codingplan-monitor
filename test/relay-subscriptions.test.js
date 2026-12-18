@@ -602,6 +602,13 @@ test('user breakdown is LAN-only even for admins, allowlisted and rechecked afte
     assert.equal(unlisted.hasUserUsage, undefined);
     const external = { ip: '203.0.113.7' };
     assert.ok(json(await app.request(USAGE, external)).items.every(x => !x.hasUserUsage));
+    const shortcut = json(await app.request(USAGE + '?detail=106', guest));
+    assert.equal(shortcut.detailKey, first.key);
+    assert.ok(shortcut.items.every(item => !Object.hasOwn(item, 'id') && item.privacyMasked));
+    assert.equal(json(await app.request(USAGE + '?detail=106', external)).detailKey, undefined);
+    for (const query of ['', '?detail=107', '?detail=108', '?detail=106&detail=107', '?detail=106x', '?detail=0106']) {
+        assert.equal(json(await app.request(USAGE + query, guest)).detailKey, undefined);
+    }
     const detail = item => SUBSCRIPTIONS + '/' + item.key + '/user-usage';
     for (const item of [privateItem, unlisted, { key: '106' }]) json(await app.request(detail(item), guest), 404);
     json(await app.request(detail(first), external), 403);
