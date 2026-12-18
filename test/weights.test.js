@@ -246,7 +246,9 @@ test('balance score maps usd magnitude to 1-6 tiers', function() {
 });
 
 // 中转站导入订阅评分:reading.windows = { key, usedPercent, resetsAt, expired?, unlimited? }
-test('relay subscription scores use reset-based windows with the same bottleneck and exhaustion rules', function() {
+test('relay subscription scores use reset-based windows with the same bottleneck and exhaustion rules', function(t) {
+    // The reset time and the exact 50% progress assertion must share the same millisecond.
+    t.mock.method(Date, 'now', () => Date.UTC(2026, 6, 16, 7));
     var iso = function(ms) { return new Date(ms).toISOString(); };
     var relaxed = weights.scoreRelaySubscription({ windows: [
         { key: 'five_hour', usedPercent: 10, resetsAt: iso(Date.now() + 2 * 3600000) },
