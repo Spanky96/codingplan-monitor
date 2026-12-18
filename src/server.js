@@ -23,6 +23,8 @@ api(app);
 require('./api/checkin').startCheckinScheduler();
 require('./scheduler/service').start();
 require('./api/weekly-usage').startMidnightSampling();
+// 风控批量巡检(RISK_SWEEP_INTERVAL_MINUTES=0 可关闭;定时器 unref)
+require('./api/risk-sweep').start();
 
 const server = app.listen(port, host, () => {
   console.log('用量监控已启动:');

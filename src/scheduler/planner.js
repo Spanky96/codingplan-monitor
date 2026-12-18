@@ -3,7 +3,7 @@
 // Pure planning: no network, clock or persistence. All percentages are 0..100.
 const { channelCounts } = require('./channels');
 const { scoreAccount } = require('../weights');
-const { concurrencyCeiling, resetAllowed, quotaLink, weeklyPace, FLASH_LEAD, chooseMode, chooseConcurrency } = require('./adaptation');
+const { concurrencyCeiling, resetAllowed, quotaLink, weeklyPace, FLASH_LEAD, chooseMode, chooseConcurrency, linkableTier } = require('./adaptation');
 const { fastBurn, targetWeights } = require('./priority');
 const { assessFallback } = require('./fallback');
 const { allocateBackupCapacity, assignBackupWeights } = require('./backup-capacity');
@@ -69,6 +69,7 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
     const rows = config.accounts.map(policy => {
         const index = accounts.findIndex(a => a.name === policy.name);
         const account = accounts[index];
+        const risk = linkableTier(policy, account, now);
         const cached = usage[index];
         const old = previous[policy.name] || {};
         const live = telemetry[policy.name];
@@ -78,11 +79,12 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
         const routes = channelCounts(policy, live);
         const freshUsage = cached && cached.name === policy.name && cached.success && cached.cachedAt &&
             now - cached.cachedAt <= config.staleAfterSeconds * 1000 && cached.cachedAt <= now + 60000;
-        const cards = resetAllowed(policy, account) ? validCards(account, now) : [];
+        const cards = resetAllowed(policy, account, now) ? validCards(account, now) : [];
         const reasons = [];
         let reset = null;
         const row = { name: policy.name, index, role: policy.role, mode: policy.mode || 'auto', weight: 0, concurrency: 1,
-            maxConcurrency: concurrencyCeiling(policy), configuredMaxConcurrency: policy.maxConcurrency, priority: 999, state: 'balanced', reasons,
+            maxConcurrency: concurrencyCeiling(policy, account, now), configuredMaxConcurrency: policy.maxConcurrency, priority: 999, state: 'balanced', reasons,
+            riskLevel: account && account.risk ? (account.risk.level || null) : null, riskTier: risk,
             effectiveMode: policy.mode || 'auto', modeSource: policy.mode && policy.mode !== 'auto' ? 'manual' : 'automatic',
             shortUsed: short ? short.used : null, weeklyUsed: week ? week.used : null,
             shortResetAt: short && Number.isFinite(short.resetAt) ? short.resetAt : null,
@@ -112,6 +114,9 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
         if (live.unavailable) return stop('upstream-blocked', '中转站账号存在异常或上游冷却，保留原保护状态');
         if (pendingResets[policy.name]) return stop('reset-verifying', '重置已提交，等待官方额度恢复确认');
         if (policy.paused) return stop('paused', '管理员已在智能调度中暂停此账号');
+        // Levels 4–8 freeze or ban the plan; the freeze tier survives report
+        // staleness (see riskTier), and a fresh lower level re-admits the account.
+        if (risk === 'frozen') return stop('risk-frozen', '风控等级 ' + account.risk.level + '：官方已冻结或封禁订阅，停止调度，风控解除后自动恢复');
         if (policy.role === 'paid' && !config.allowPaid) return stop('standby', '按量付费兜底关闭');
         if (!routes.native && !routes.fallback) return stop('paused', '全部渠道已暂停');
         if (!(policy.role === 'paid' && policy.unmetered) && !freshUsage) {
@@ -194,7 +199,7 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
         delete r.accelerationActive;
         r.modeReason = '本轮由其他有周卡的主力承担额外流量，保留本账号周额度';
     }
-    for (const { row, policy, short, week, shortFactor: paceFactor, forecastNotice, old, live, routes, genericScore } of ready) {
+    for (const { row, policy, account, short, week, shortFactor: paceFactor, forecastNotice, old, live, routes, genericScore } of ready) {
         // A high-speed row spends its short window on purpose. Its pace factor,
         // forecast tightening and concurrency cap are all skipped; nothing here
         // spends a card, and an upstream limit still comes first.
@@ -202,7 +207,7 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
         const shortFactor = fast ? 1 : paceFactor;
         let raw = genericScore ? genericScore.weight : 1, state = 'balanced';
         const reasons = row.reasons;
-        const allocation = chooseConcurrency({ policy, routes, short, shortFactor, old, live, now, fast,
+        const allocation = chooseConcurrency({ policy, account, routes, short, shortFactor, old, live, now, fast,
             effectiveMode: row.accelerationActive === false ? 'auto' : row.effectiveMode, recentDemand: demandNow });
         // A deeply overdrawn week or a busy short window should not attract
         // concurrent spillover each time the higher-weight accounts fill up.
@@ -265,6 +270,21 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
         if (target && target.yielded) r.reasons.push('高速账号优先承接流量，本轮压低目标权重；其并发占满后流量照常顺延');
     });
     assignBackupWeights(rows, fallbackAssessment, backupCapacity, hasPrimary);
+    // Risk caps land after both weight lanes are allocated (targeting and
+    // backup capacity) so no lane — including the fallback/dilution lane —
+    // escapes the calm budget. The console can still opt a calm tier out.
+    rows.forEach(r => {
+        if (r.riskTier !== 'calm' && r.riskTier !== 'watch') return;
+        const cap = r.riskTier === 'calm' ? 1 : 2;
+        if (r.weight > cap) {
+            r.nativeWeight = Math.min(r.nativeWeight == null ? r.weight : r.nativeWeight, cap);
+            r.fallbackWeight = Math.max(0, Math.min(r.fallbackWeight || 0, cap - r.nativeWeight));
+            r.weight = Math.round((r.nativeWeight + r.fallbackWeight) * 10) / 10;
+        }
+        r.reasons.unshift('风控等级 ' + r.riskLevel + (r.riskTier === 'calm'
+            ? '：冷静档，权重封顶 1、并发至多 2、暂停自动用卡与加速'
+            : '（观测区间）：权重封顶 2、并发至多 2、暂停自动加速'));
+    });
     rows.forEach(r => {
         if (r.fallbackWeight > 0) {
             const reason = '备用分流已启用：' + (hasPrimary ? fallbackAssessment.reason : '主力当前不可用');
@@ -294,7 +314,7 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
     const stock = { week: 0, fiveHour: 0 };
     config.accounts.forEach(p => {
         const a = accounts.find(a => a.name === p.name);
-        if (resetAllowed(p, a)) validCards(a, now).forEach(c => { stock[c.type]++; });
+        if (resetAllowed(p, a, now)) validCards(a, now).forEach(c => { stock[c.type]++; });
     });
     rows.forEach(r => {
         r.demandSeenAt = demandSeenAt;

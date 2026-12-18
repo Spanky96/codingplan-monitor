@@ -90,7 +90,8 @@ function persistPlan() {
     const state = store.read(), next = compute(state);
     const changed = next.rows.filter(r => {
         const before = ((state.plan || {}).rows || []).find(x => x.name === r.name);
-        return before && (before.state !== r.state || before.concurrency !== r.concurrency || (before.weight > 0) !== (r.weight > 0));
+        return before && (before.state !== r.state || before.concurrency !== r.concurrency ||
+            (before.weight > 0) !== (r.weight > 0) || (before.riskLevel || null) !== (r.riskLevel || null));
     });
     store.update(s => {
         s.plan = next;
@@ -120,7 +121,7 @@ function controls(state = store.read(), now = Date.now()) {
         const exhausted = paidBlocked || windowsOf(currentUsage).some(w => w.used >= EXHAUSTED);
         const pending = (state.pendingResets || {})[p.name];
         const usable = index >= 0 && fresh && r && validUsage && !exhausted && !pending;
-        const concurrency = fresh && r ? Math.min(r.concurrency, concurrencyCeiling(p)) : 1;
+        const concurrency = fresh && r ? Math.min(r.concurrency, concurrencyCeiling(p, index >= 0 ? accounts[index] : null)) : 1;
         return [p.name, { weight: usable ? (r.nativeWeight == null ? r.weight : r.nativeWeight) : 0, fallback_weight: usable ? (r.fallbackWeight || 0) : 0,
             ...(r && r.channelConcurrency ? { channel_concurrency: boundChannelCapacity(r.channelModes || {}, r.channelConcurrency, usable ? concurrency : 0) } : {}),
             channel_modes: r && r.channelModes ? r.channelModes : (p.channelModes || {}), concurrency,
@@ -279,6 +280,7 @@ function status() {
         connected: !!snapshot && snapshot.smart_scheduler_version === 2 && Date.now() - snapshotAt < 90000,
         syncConfigured: !!config.schedulerSyncToken && config.relayEnabled,
         candidates: accounts.map((a, index) => ({ name: a.name, index, platform: a.platform || 'glm', teamEdition: !!a.teamEdition,
+            riskLevel: ((a.risk || {}).level) || null,
             glmModelEligible: glmModels.eligible(a, state.config), cards: (a.resetCards || {}).count || 0, capacity: live[a.name] || null, channels: (live[a.name] || {}).channels || [] })) };
 }
 function start() {

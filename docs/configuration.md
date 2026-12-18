@@ -11,6 +11,7 @@
 | `ADMIN_PASSWORD` | `123456` | 管理密码(账号增删改、Key 复制/创建/删除需校验) |
 | `ACCOUNT_SECRET` | 空 | 账号凭证加密密钥(AES-256-GCM)。建议 `openssl rand -base64 32` 生成,**本地与服务器保持一致**才能互拷 `accounts.json`;未配置时从 `ADMIN_PASSWORD` 派生(此后改管理密码会导致旧密文解不开,解不开时按明文兜底并告警) |
 | `ACCOUNTS_FILE` | `./accounts.json` | 账号数据文件路径(Docker 持久化用,本地留空) |
+| `RISK_SWEEP_INTERVAL_MINUTES` | `240` | 智谱风控批量巡检间隔(分钟)。后台定时拉取全部个人版账号的 `risk/info` 等级,回写账号与缓存并留存 `risk-history.json` 趋势;`0` 关闭 |
 | `NODE_ENV` | `development` | 运行环境 |
 | `TELECOMJS_CHROME_PATH` | 自动发现 | 智云抓取所用 Chrome/Chromium 可执行文件路径 |
 | `JIMENG_BRIDGE_URL` | 空 | 即梦官方 CLI 网桥根地址，服务端请求其 `GET /v1/account`。使用 HTTPS 或可信内网，不带查询参数、密钥或账号信息。 |

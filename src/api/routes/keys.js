@@ -7,7 +7,8 @@ var { checkAuth, isAuthed, isHiddenFromGuest } = require('../auth');
 var { clearCacheIndex, patchCachedResult } = require('../cache');
 var {
     makeHeaders, keysUrl, ipWhitelistUrl, riskInfoUrl, resetCardsUrl, resetCardUseUrl,
-    subscriptionListUrl, RESET_CARD_USE_TYPES, RISK_TIPS, RISK_TIPS_FALLBACK,
+    subscriptionListUrl, RESET_CARD_USE_TYPES,
+    parseGlmRisk, persistGlmRisk,
     parseGlmResetCards, persistGlmResetCards, isValidIp, uuidV4, glmApiJson
 } = require('../platforms/glm');
 
@@ -121,6 +122,32 @@ module.exports = function(app, options = {}) {
 
     // ============ 风控/异常提示（智谱个人版账号,查看与刷新均无需管理员）============
 
+    // 全量风控概览 + 巡检状态(游客同样遵循账号可见性,只隐藏非公开账号;
+    // 巡检失败明细含隐藏账号名,仅管理员可见)
+    app.get('/api/risk', async function(req, res) {
+        try {
+            var accounts = readAccounts();
+            var sweep = require('../risk-sweep');
+            var list = accounts.map(function(a) {
+                if (isHiddenFromGuest(req, a)) return null;
+                return { name: a.name, platform: a.platform || 'glm',
+                    risk: a.risk || null };
+            }).filter(Boolean);
+            var status = sweep.sweepStatus();
+            if (!isAuthed(req)) delete status.errors;
+            res.json({ accounts: list, sweep: status });
+        } catch (err) { res.status(500).json({ error: err.message }); }
+    });
+
+    // 立即执行一轮批量巡检(仅管理员)
+    app.post('/api/risk/sweep', checkAuth, async function(req, res) {
+        try {
+            var result = await require('../risk-sweep').sweepOnce();
+            res.json({ success: true, checked: result.checked, failed: result.failed,
+                flagged: result.flagged, errors: result.errors });
+        } catch (err) { res.status(500).json({ error: err.message }); }
+    });
+
     app.get('/api/risk/:index', async function(req, res) {
         try {
             var i = parseInt(req.params.index);
@@ -137,23 +164,10 @@ module.exports = function(app, options = {}) {
             var json = await glmApiJson(account, i, function(acc) {
                 return httpsGet(riskInfoUrl(), makeHeaders(acc));
             });
-            var level = (json && json.data != null) ? json.data : null;
-            var text = '';
-            if (level) text = `(${level})` + (RISK_TIPS[level] || RISK_TIPS_FALLBACK);
-
-            // 每次打开详情刷新:有风险则记录,已解除则清除
-            var accounts = readAccounts();
-            if (accounts[i]) {
-                if (text) {
-                    accounts[i].risk = { level: level, text: text, checkedAt: Date.now() };
-                } else {
-                    delete accounts[i].risk;
-                }
-                writeAccounts(accounts);
-                // 同步刷新内存用量缓存里的 risk,避免 /api/usage 仍返回旧值
-                patchCachedResult(i, { risk: text ? accounts[i].risk : undefined });
-            }
-            res.json({ level: level || null, text: text, teamEdition: false });
+            // 与后台批量巡检共用同一解析与持久化口径(见 glm.js)
+            var parsed = parseGlmRisk(json);
+            persistGlmRisk(i, account, parsed, Date.now());
+            res.json({ level: parsed.level || null, text: parsed.text, teamEdition: false });
         } catch (err) { res.status(500).json({ error: err.message }); }
     });
 

@@ -91,6 +91,8 @@ function validate(input, accounts, previous = defaults) {
         const scale = p.quotaScale == null ? 1 : Number(p.quotaScale);
         if (!Number.isFinite(scale) || scale < 0.1 || scale > 20) throw new Error('套餐容量系数须为 0.1–20');
         if (p.autoReset !== undefined && typeof p.autoReset !== 'boolean') throw new Error('用卡设置须为布尔值');
+        // Risk linkage defaults on; opting out is a per-account console decision.
+        if (p.riskCalm !== undefined && typeof p.riskCalm !== 'boolean') throw new Error('风控联动设置须为布尔值');
         const mode = p.mode || 'auto';
         if (!['auto', 'slow', 'burst'].includes(mode)) throw new Error('调度模式无效');
         const replenishAt = p.replenishAt ? Date.parse(p.replenishAt) : null;
@@ -102,6 +104,7 @@ function validate(input, accounts, previous = defaults) {
             channelModes[id] = route;
         }
         return { name: p.name, role, mode, ...(p.channelModes == null ? {} : { channelModes }), maxConcurrency: concurrencyCeiling({ ...p, role }), quotaScale: scale,
+            riskCalm: p.riskCalm !== false,
             replenishAt: replenishAt ? new Date(replenishAt).toISOString() : null,
             // Card permission defaults on for every account the scheduler may let
             // spend one: GLM/MiniMax personal primaries and MiniMax standard

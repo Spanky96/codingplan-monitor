@@ -9,9 +9,20 @@ var { buildWeightEntries, getCachedLastKnown, CACHE_TTL } = require('../cache');
 var { checkAuth, clientIp, authBanState } = require('../auth');
 var privacy = require('../privacy');
 var scheduler = require('../../scheduler/service');
+var { riskTier } = require('../../scheduler/adaptation');
 var glmModelPolicy = require('../../scheduler/glm-model-policy');
 
 var PASSWORD = config.adminPassword;
+
+// 未托管账号的风控封顶(托管账号由调度计划自带封顶,managed 覆盖在后面)。
+// 冻结/封禁与耗尽同口径恒为 0;冷静/观测压到最小份额,等待官方「恢复正常使用」计时。
+function riskCap(acc, final) {
+    var tier = riskTier(acc);
+    if (tier === 'frozen') return 0;
+    if (tier === 'calm') return Math.min(final, 1);
+    if (tier === 'watch') return Math.min(final, 2);
+    return final;
+}
 
 // 导入订阅权重的增量合并(与卡片胶囊同一公式):中转站按账号名前缀匹配后同步到对应上游账号。
 // 它只是本地账号之外的增量,任何异常(如关联文件损坏)都不能拖垮本地账号的权重同步。
@@ -67,6 +78,7 @@ module.exports = function(app, subscriptionWeightEntries) {
                 var base = s ? s.weight : null;                      // token 失效/无缓存 → null → 走默认权重
                 var final = weights.finalWeight(base, cfg);
                 if (s && s.exhausted) final = 0;                     // 耗尽账号权重恒为 0,不受策略 A/D 复活
+                final = riskCap(acc, final);
                 var managed = scheduler.decision(acc.name);
                 if (managed) final = managed.weight;
                 result[forceMask ? aliasMap[entry.index] : acc.name] = final;
@@ -132,6 +144,7 @@ module.exports = function(app, subscriptionWeightEntries) {
                 var base = s ? s.weight : null;
                 var finalW = weights.finalWeight(base, cfg);
                 if (s && s.exhausted) finalW = 0;                    // 耗尽账号权重恒为 0
+                finalW = riskCap(acc, finalW);
                 var managed = scheduler.decision(acc.name);
                 if (managed) finalW = managed.weight;
                 list.push({ index: entry.index, name: acc.name, platform: entry.platform, config: cfg, base: base, final: finalW, exhausted: s ? s.exhausted : false });

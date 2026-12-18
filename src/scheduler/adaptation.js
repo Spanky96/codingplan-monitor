@@ -20,6 +20,38 @@ function weeklyWaterline(resetAt, now) {
 const FLASH_LEAD = 5;
 // One full working day ahead of the waterline (8h of the 40h work week).
 const DRAIN_LEAD = 20;
+// Official risk info (bigmodel risk/info) ages out after 26h: the sweeper runs
+// more often than that, so a missing refresh means the report itself is stale.
+const RISK_MAX_AGE_MS = 26 * HOUR;
+
+// Official multi-user risk levels and how scheduling may react:
+// 1 flags the payment method, not the usage pattern — scheduling ignores it;
+// 2/3 restrict the plan and auto-release 2/14 days after "normal use" resumes,
+// so those accounts run calm: small weight, little concurrency, no cards, no
+// automatic burn; 4–8 freeze or ban the plan outright; 9 is an observation
+// window asking for corrected behaviour before restrictions land.
+function riskTier(account, now = Date.now()) {
+    const risk = account && account.risk;
+    const level = risk && Number(risk.level);
+    if (!Number.isFinite(level) || level <= 0) return null;
+    // A freeze or ban (4–8) is provider-side reality and outlives report
+    // freshness: letting a stale report lift it would return a banned plan to
+    // full-speed traffic during a sweeper outage — the exact escalation path.
+    // Calm and watch tiers do expire: restrictions there auto-release, and the
+    // sweeper refreshes them well inside the window.
+    if (level >= 4 && level !== 9) return 'frozen';
+    if (!(risk.checkedAt > 0) || now - risk.checkedAt > RISK_MAX_AGE_MS || risk.checkedAt > now + 60000) return null;
+    if (level === 9) return 'watch';
+    if (level === 2 || level === 3) return 'calm';
+    return null;
+}
+// A freeze or ban is provider-side reality, so no console switch can schedule
+// such an account again; calm and watch tiers can be opted out per account.
+function linkableTier(policy, account, now = Date.now()) {
+    const tier = riskTier(account, now);
+    if (!tier || tier === 'frozen') return tier;
+    return policy && policy.riskCalm === false ? null : tier;
+}
 
 function weeklyLead(week, now) {
     if (!week || !Number.isFinite(week.used) || week.used < 0 ||
@@ -27,11 +59,19 @@ function weeklyLead(week, now) {
     return week.used - weeklyWaterline(week.resetAt, now);
 }
 
-function concurrencyCeiling(policy) {
-    return Math.max(1, Math.min(policy.maxConcurrency || 1, policy.role === 'primary' ? 4 : 64));
+function concurrencyCeiling(policy, account = null, now = Date.now()) {
+    const ceiling = Math.max(1, Math.min(policy.maxConcurrency || 1, policy.role === 'primary' ? 4 : 64));
+    const tier = linkableTier(policy, account, now);
+    // One person rarely sustains more than two parallel agent streams, so a
+    // risk-flagged account keeps at most two slots regardless of pool demand.
+    return tier === 'calm' || tier === 'watch' ? Math.min(ceiling, 2) : ceiling;
 }
-function resetAllowed(policy, account) {
+function resetAllowed(policy, account, now = Date.now()) {
     if (!policy || !account || !policy.autoReset || policy.paused || policy.mode === 'slow') return false;
+    // Spending cards is exactly the "abnormal" heavy pattern the restrictions
+    // punish, so calm and frozen accounts wait for natural windows instead.
+    const tier = linkableTier(policy, account, now);
+    if (tier === 'calm' || tier === 'frozen') return false;
     const platform = account.platform || 'glm';
     if (platform === 'minimax') {
         // MiniMax joins scheduling as a standard subscription account; its
@@ -68,6 +108,11 @@ function chooseMode({ policy, account, cards, short, week, shortFactor, old, liv
     const result = { effectiveMode: requested, modeSource: requested === 'auto' ? 'automatic' : 'manual', modeReason: '' };
     if (requested !== 'auto' || policy.role !== 'primary') return result;
     const hold = reason => ({ ...result, modeReason: reason });
+    // Calm tiers pause every automatic acceleration lane (surplus catch-up and
+    // card-backed burn alike); a manual mode remains the administrator's call.
+    const tier = linkableTier(policy, account, now);
+    if (tier === 'calm') return hold('风控等级 ' + account.risk.level + '：冷静档，暂停自动加速与烧完重置');
+    if (tier === 'watch') return hold('风控等级 9（观测区间）：暂停自动加速与烧完重置，规范使用等待观察期结束');
     const continuing = old.effectiveMode === 'burst' && old.modeSource === 'automatic';
     const accelerating = continuing && old.accelerationActive !== false;
     // A high percentage alone is not pressure when the remaining allowance can
@@ -159,8 +204,8 @@ function shortProtection(short, shortFactor, old, now) {
     else if (old.shortProtection >= 1 && shortFactor < 0.75) protection = Math.max(protection, 1);
     return protection;
 }
-function chooseConcurrency({ policy, routes, short, shortFactor, old, live, now, effectiveMode, recentDemand, fast = false }) {
-    const ceiling = concurrencyCeiling(policy);
+function chooseConcurrency({ policy, account = null, routes, short, shortFactor, old, live, now, effectiveMode, recentDemand, fast = false }) {
+    const ceiling = concurrencyCeiling(policy, account, now);
     const channels = Math.max(1, routes.native + routes.fallback);
     const initial = Math.min(ceiling, Math.max(2, channels));
     let adaptive = clamp(old.adaptiveConcurrency || initial, 1, ceiling);
@@ -202,4 +247,4 @@ function chooseConcurrency({ policy, routes, short, shortFactor, old, live, now,
         plannedAt: now, shortProtection: protection, concurrencyReason: reason,
         concurrencyCeiling: ceiling, limited: !!live.limited };
 }
-module.exports = { concurrencyCeiling, resetAllowed, quotaLink, weeklyWaterline, weeklyLead, FLASH_LEAD, DRAIN_LEAD, weeklyPace, chooseMode, chooseConcurrency };
+module.exports = { concurrencyCeiling, resetAllowed, quotaLink, weeklyWaterline, weeklyLead, FLASH_LEAD, DRAIN_LEAD, weeklyPace, chooseMode, chooseConcurrency, riskTier, linkableTier, RISK_MAX_AGE_MS };

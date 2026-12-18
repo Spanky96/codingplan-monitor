@@ -60,6 +60,29 @@ var RISK_TIPS = {
 // 未知风控等级的兜底文案
 var RISK_TIPS_FALLBACK = '检测到账号存在异常使用风险，部分权益可能已被限制。详情参阅《订阅服务协议》';
 
+// 风控响应 → {level, text}:详情页路由与后台批量巡检共用,保证文案与等级口径一致
+function parseGlmRisk(json) {
+    var level = (json && json.data != null) ? json.data : null;
+    var text = '';
+    if (level) text = '(' + level + ')' + (RISK_TIPS[level] || RISK_TIPS_FALLBACK);
+    return { level: level, text: text };
+}
+
+// 把解析后的风控结果落到 accounts.json 与内存用量缓存(详情页与巡检共用)。
+// 账号已删除或改名时放弃写入,返回 null。
+function persistGlmRisk(index, account, parsed, now) {
+    var accounts = readAccounts();
+    if (!accounts[index] || accounts[index].name !== account.name) return null;
+    if (parsed.text) {
+        accounts[index].risk = { level: parsed.level, text: parsed.text, checkedAt: now };
+    } else {
+        delete accounts[index].risk;
+    }
+    writeAccounts(accounts);
+    patchCachedResult(index, { risk: parsed.text ? accounts[index].risk : undefined });
+    return accounts[index].risk || null;
+}
+
 // 解码智谱 JWT(authorization) 取 user_type:PERSONAL=个人版(非团队)、ENTERPRISE=团队版
 function decodeJwtUserType(authorization) {
     try {
@@ -377,6 +400,8 @@ module.exports = {
     RESET_CARD_USE_TYPES: RESET_CARD_USE_TYPES,
     RISK_TIPS: RISK_TIPS,
     RISK_TIPS_FALLBACK: RISK_TIPS_FALLBACK,
+    parseGlmRisk: parseGlmRisk,
+    persistGlmRisk: persistGlmRisk,
     decodeJwtUserType: decodeJwtUserType,
     parseGlmResetCards: parseGlmResetCards,
     glmActiveSubscription: glmActiveSubscription,

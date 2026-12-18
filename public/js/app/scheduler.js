@@ -37,6 +37,7 @@ var SCHEDULE_STATES = { balanced: '均衡分流', protecting: '5h 保护', drain
   stale: '数据过期', unmapped: '未匹配渠道', missing: '账号变更', refreshing: '确认自然重置',
   'reset-verifying': '验证重置', starting: '准备中' };
 SCHEDULE_STATES['upstream-blocked'] = '上游异常';
+SCHEDULE_STATES['risk-frozen'] = '风控冻结';
 var SCHEDULE_TYPES = { subscription: 'A · 订阅套餐', dilution: 'B · 降级', paid: 'C · 按量付费' };
 var SCHEDULE_ROLES = { primary: '订阅套餐', standard: '订阅套餐', dilution: '模型降级', paid: '按量付费' };
 
@@ -198,7 +199,7 @@ function schedulerPolicy(a) {
   var cardDefault = role === 'primary' || (role === 'standard' && a.platform === 'minimax');
   var p = selected ? Object.assign({}, selected) : {
     name: a.name, maxConcurrency: role === 'primary' ? 4 : Math.min(64, Math.max(2, a.capacity ? a.capacity.capacity : 4)),
-    quotaScale: 1, mode: 'auto', autoReset: cardDefault, paused: false, unmetered: false
+    quotaScale: 1, mode: 'auto', autoReset: cardDefault, paused: false, unmetered: false, riskCalm: true
   };
   p.role = role;
   if (!p.channelModes && (a.channels || []).length) p.channelModes = schedulerDefaultChannels(a, role);
@@ -321,6 +322,7 @@ function renderSchedulerForm() {
       + '<label title="套餐容量相对于其他账号的比例；同套餐保持 1">容量系数<input type="number" min="0.1" max="20" step="0.1" value="' + p.quotaScale + '" onchange="schedulerField(' + i + ',\'quotaScale\',Number(this.value))"></label></div>'
       + '<div class="schedule-account-options">'
       + ((a.platform === 'glm' && !a.teamEdition && p.role === 'primary') || (a.platform === 'minimax' && p.role === 'standard') ? '<label title="勾选后禁止调度自动用卡；低速模式同样暂停用卡"><input type="checkbox" ' + (!p.autoReset ? 'checked' : '') + ' onchange="schedulerField(' + i + ',\'autoReset\',!this.checked)">不使用重置卡 <span>' + (p.mode === 'slow' ? '低速暂缓 · ' : '') + a.cards + ' 张</span></label>' : '')
+      + (a.platform === 'glm' && !a.teamEdition && p.role === 'primary' ? '<label title="官方风控等级联动：2/3 级自动冷静（权重封顶 1、并发至多 2、暂停自动用卡与加速），9 级观测限流，4 级及以上停调度。取消勾选可豁免 2/3/9 级；冻结封禁不可豁免"><input type="checkbox" ' + (p.riskCalm === false ? '' : 'checked') + ' onchange="schedulerField(' + i + ',\'riskCalm\',this.checked)">风控联动' + (a.riskLevel ? ' <span>等级 ' + a.riskLevel + '</span>' : '') + '</label>' : '')
       + '<label><input type="checkbox" ' + (p.paused ? 'checked' : '') + ' onchange="schedulerField(' + i + ',\'paused\',this.checked)">暂停此账号</label>'
       + (p.role === 'paid' ? '<label title="无法获取余额的占位账号需显式允许才可兜底"><input type="checkbox" ' + (p.unmetered ? 'checked' : '') + ' onchange="schedulerField(' + i + ',\'unmetered\',this.checked)">允许无余额数据的按量占位</label>' : '') + '</div>'
       + (p.role === 'dilution' ? '<p class="schedule-help">将承接模型替换的渠道设为「模型降级分流」，原生模型渠道可保留「直接调用」。分流按下方备用策略启用。</p>' : '')
