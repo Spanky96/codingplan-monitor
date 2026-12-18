@@ -269,3 +269,37 @@ test('a confirmed billing cutoff replaces the stale month, re-queries both sides
     assert.equal((await corrected.report(row, 'month', closed.period.id)).other.charged, 2);
     assert.equal((await corrected.report(row)).other.charged, 4);
 });
+
+test('the Beijing start date corrects only the targeted sealed fee without re-reading usage', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'usage-fees-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const accountsFile = join(dir, 'accounts.json');
+    // Just after midnight in Beijing, still the preceding UTC day.
+    const cutoff = Date.parse('2026-12-18T00:15:00+08:00');
+    let now = cutoff + hour, calls = 0;
+    const user = { name: 'Relay', requests: 1, cost: 9, charged: 1.8, tokens: 11, images: 0, imageRequests: 0 };
+    const options = {
+        accountsFile, ids: [107], monthAnchors: { 107: cutoff }, now: () => now,
+        read: async (id, periods) => {
+            calls++;
+            return { ...meta(now, start + 7 * day), results: periods.map(() => [user]) };
+        }
+    };
+    const initial = createUserUsage({ ...options, monthlyFees: { 107: 200 } });
+    const first = await initial.report(row);
+    const id = first.periods[1].id;
+    const before = await initial.report(row, 'month', id);
+    assert.equal(before.monthlyFee, 200);
+    assert.ok(before.period.closed);
+    const fees = { 107: 200, '107@2026-11-18': 100, '107@2026-11-17': 150, '106@2026-11-18': 80 };
+    const revised = createUserUsage({ ...options, monthlyFees: fees });
+    const count = calls;
+    assert.deepEqual(await revised.report(row, 'month', id), { ...before, monthlyFee: 100 });
+    assert.deepEqual(await revised.report(row), first);
+    assert.equal((await revised.report(row, 'seven_day')).monthlyFee, null);
+    assert.equal(calls, count);
+    now += 120000;
+    const restarted = createUserUsage({ ...options, monthlyFees: { 107: 200 } });
+    assert.equal((await restarted.report(row, 'month', id)).monthlyFee, 100);
+    assert.equal((await restarted.report(row)).monthlyFee, 200);
+});

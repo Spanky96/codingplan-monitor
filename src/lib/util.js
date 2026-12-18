@@ -6,4 +6,8 @@ function beijingMidnight(ms) {
     return Math.floor((ms + offset) / day) * day - offset;
 }
 
-module.exports = { pad2, beijingMidnight };
+function shanghaiDate(ms) {
+    return new Date(ms + 8 * 3600000).toISOString().slice(0, 10);
+}
+
+module.exports = { pad2, beijingMidnight, shanghaiDate };

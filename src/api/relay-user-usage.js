@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { isIP } = require('node:net');
+const { shanghaiDate } = require('../lib/util');
 const { isPrivateIp, isExternalRequest } = require('./privacy');
 const { hasUnlimitedFiveHour, isSubscriptionKey } = require('./relay-subscription-data');
 const { CYCLES, observePeriods, observeOther, estimate, periodReport } = require('./relay-user-periods');
@@ -84,13 +85,30 @@ function createUserUsage({ accountsFile, ids, read, probe, monthAnchors = {}, di
         return row?.platform === 'openai' && row.type === 'oauth' && ids.includes(row.id) && isSubscriptionKey(row.key);
     }
 
+    // Only an explicit correction to this billing date can replace a sealed
+    // month's price. Usage and direct totals remain untouched.
+    function applyFees(months, id) {
+        let changed = false;
+        for (const p of months) {
+            const dated = monthlyFees[id + '@' + shanghaiDate(p.start)];
+            const fee = dated ?? (p.final ? p.monthlyFee : null) ?? monthlyFees[id] ?? null;
+            if (p.monthlyFee === fee) continue;
+            p.monthlyFee = fee;
+            changed = true;
+        }
+        return changed;
+    }
+
     async function collect(row) {
         const file = accountsFile + '.' + row.key + '.user-usage.json';
         const state = await readFile(file);
         const monthAnchor = monthAnchors[row.id] ?? null;
         const rate = directChargeRates[row.id] ?? null, fee = monthlyFees[row.id] ?? null;
         if (now() < state.refreshAt && (state.monthAnchor ?? null) === monthAnchor &&
-            state.directChargeRate === rate && state.monthlyFee === fee) return state;
+            state.directChargeRate === rate && state.monthlyFee === fee) {
+            if (applyFees(state.month, row.id)) await persist(file, state);
+            return state;
+        }
         const meta = await read(row.id, []);
         observePeriods(state, meta, hasUnlimitedFiveHour(row), monthAnchor);
         state.observedAt = Date.parse(meta.observed_at) || null;
@@ -108,12 +126,12 @@ function createUserUsage({ accountsFile, ids, read, probe, monthAnchors = {}, di
         for (const key of ['seven_day', 'five_hour']) observeOther(state, key, meta);
         state.directChargeRate = rate;
         state.monthlyFee = fee;
+        applyFees(state.month, row.id);
         for (const cycle of CYCLES) {
             for (const p of state[cycle]) {
                 // Adopt the first configured rate for past imports, then keep
                 // historical allocations stable across later tariff changes.
                 if (!p.final || p.directChargeRate == null) p.directChargeRate = rate;
-                if (cycle === 'month' && (!p.final || p.monthlyFee == null)) p.monthlyFee = fee;
                 if (p.final || p.end + SETTLE_DELAY > time) continue;
                 p.other = estimate(state, cycle, p);
                 if (p.sample) p.quotaUsed = p.sample.pct;

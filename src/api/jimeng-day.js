@@ -4,10 +4,7 @@
 // the editable label or list position, to associate successive readings.
 const fs = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
-
-function shanghaiDate(ms) {
-    return new Date(ms + 8 * 3600000).toISOString().slice(0, 10);
-}
+const { shanghaiDate } = require('../lib/util');
 
 const valid = n => Number.isFinite(n) && n >= 0;
 const round = n => Math.round(n * 1e6) / 1e6;
