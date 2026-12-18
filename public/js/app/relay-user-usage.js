@@ -1,5 +1,4 @@
 // 订阅详情中的用户用量。原始用户名只保留在当前弹窗，不写入图例缓存或本地存储。
-var RELAY_USER_METRICS = { charged: '实际扣费', tokens: 'Token', imageRequests: '生图次数' };
 var RELAY_USER_CYCLES = { seven_day: '7 天重置', five_hour: '5 小时重置', month: '订阅月' };
 var RELAY_OUTSIDE_LABEL = '其他（站外估算）';
 
@@ -15,13 +14,15 @@ function relayReportMoney(value) {
   return '$' + value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: value < 0.01 ? 4 : 2 });
 }
 
-function relayReportValue(metric, value, compact) {
-  if (metric === 'charged') return relayReportMoney(value);
-  return compact ? fmtTokensMB(value) : value.toLocaleString('en-US');
+function relayReportTokens(value) {
+  var billion = value >= 1e9;
+  var amount = value / (billion ? 1e9 : 1e6);
+  return amount.toLocaleString('en-US', { maximumFractionDigits: amount < 0.01 ? 6 : amount < 1 ? 3 : 2 })
+    + (billion ? 'B' : 'M');
 }
 
-// 先分配匿名序号和色板再排序，保证在同一期内切换指标时图、表对应同一用户。
-function relayReportStats(report, metric, masked) {
+// 所有视图使用相同的扣费权重。分配匿名序号后再排序，切换视图不改变用户身份。
+function relayReportStats(report, masked) {
   var other = report.other;
   var station = { charged: 0, tokens: 0, imageRequests: 0, images: 0, requests: 0 };
   var palette = activityPalette();
@@ -42,20 +43,19 @@ function relayReportStats(report, metric, masked) {
   });
   if (outside) rows.push(outside);
   var basis = relayReportBasis(report);
-  rows.sort(function(a, b) { return (b[metric] || 0) - (a[metric] || 0); });
+  rows.sort(function(a, b) { return (b.charged || 0) - (a.charged || 0); });
   rows.forEach(function(row) {
-    // 图表指标切换不改变额度和月费的分摊权重。缺少金额时不能等分。
+    row.percent = totals.charged && row.charged != null ? row.charged * 100 / totals.charged : null;
+    row.share = row.percent == null ? '—' : row.percent > 0 && row.percent < 0.01 ? '<0.01%'
+      : row.percent.toFixed(row.percent > 0 && row.percent < 1 ? 2 : 1) + '%';
     row.allocation = '—';
-    if (basis && totals.charged && row.charged != null) {
+    if (basis && row.percent != null) {
       var value = basis.value * row.charged / totals.charged;
-      row.allocation = basis.month ? '≈' + relayReportMoney(value)
-        : value > 0 && value < 0.01 ? '<0.01%' : (value ? '≈' : '') + value.toFixed(2) + '%';
+      row.allocation = basis.month ? relayReportMoney(value)
+        : value > 0 && value < 0.01 ? '<0.01%' : value.toFixed(2) + '%';
     }
-    if (!totals[metric] || row[metric] == null) { row.share = '—'; return; }
-    var percent = row[metric] * 100 / totals[metric];
-    row.share = percent > 0 && percent < 0.1 ? '<0.1%' : percent.toFixed(1) + '%';
   });
-  return { rows, chartRows: rows.filter(function(row) { return row[metric] != null; }), station, totals, outside, basis };
+  return { rows, chartRows: rows.filter(function(row) { return row.charged > 0; }), station, totals, outside, basis };
 }
 
 function relayReportBasis(report) {
@@ -69,119 +69,136 @@ function relayReportBasis(report) {
   };
 }
 
-function relayReportShareLabel(stats, metric) {
-  if (metric === 'tokens') return 'Token 占比';
-  if (metric === 'imageRequests') return '生图占比';
-  return stats.basis && !stats.basis.month && stats.basis.value > 0 ? '已用中占比' : '扣费占比';
+// 表格和饼图浮层共用明细字段，缺失的站外记录保留为空。
+function relayReportFields(stats) {
+  return [
+    ...(stats.basis ? [{ label: stats.basis.column, value: function(row) { return row.allocation; } }] : []),
+    { label: stats.outside?.charged ? '扣费金额' : '实际扣费', value: function(row) {
+      return row.charged == null ? '—' : (row === stats.outside ? '折合 ' : '') + relayReportMoney(row.charged);
+    } },
+    { label: 'Token', value: function(row) { return row.tokens == null ? '—' : relayReportTokens(row.tokens); } },
+    { label: '生图', value: function(row) {
+      return row.imageRequests == null ? '—' : row.imageRequests.toLocaleString('en-US') + ' 次 / ' + row.images.toLocaleString('en-US') + ' 张';
+    } }
+  ];
 }
 
-function relayReportTable(stats, metric) {
-  var keys = Object.keys(RELAY_USER_METRICS);
-  var labels = { ...RELAY_USER_METRICS, charged: stats.outside?.charged ? '扣费金额' : '实际扣费', imageRequests: '生图' };
-  var share = relayReportShareLabel(stats, metric);
-  var basis = stats.basis;
-  return '<table aria-label="用户用量"><thead><tr><th>用户</th>'
-    + (basis ? '<th>' + basis.column + '</th>' : '')
-    + keys.map(function(key) {
-      return '<th' + (key === metric ? ' aria-sort="descending"' : '') + '>' + labels[key] + '</th>';
-    }).join('') + '<th>' + share + '</th></tr></thead><tbody>'
+function relayReportTable(stats) {
+  var fields = relayReportFields(stats);
+  return '<div class="ru-table"><table aria-label="用户用量"><thead><tr><th aria-sort="descending">扣费占比</th><th>用户</th>'
+    + fields.map(function(field) { return '<th>' + field.label + '</th>'; }).join('') + '</tr></thead><tbody>'
     + stats.rows.map(function(row) {
-      var estimated = row === stats.outside;
-      return '<tr' + (estimated ? ' class="ru-estimate"' : '') + '><th scope="row"><i style="background-color:' + row.color + '"></i>' + esc(row.name) + '</th>'
-        + (basis ? '<td class="ru-allocation" data-label="' + basis.column + '">' + esc(row.allocation) + '</td>' : '')
-        + keys.map(function(key) {
-          var prefix = estimated ? (key === 'charged' ? '折合 ' : '≈') : '';
-          var value = row[key] == null ? '—' : prefix + relayReportValue(key, row[key]);
-          if (key === 'imageRequests' && !estimated) value += ' 次 / ' + row.images.toLocaleString('en-US') + ' 张';
-          return '<td data-label="' + labels[key] + '"' + (metric === key ? ' class="ru-active"' : '') + '>' + esc(value) + '</td>';
-        }).join('')
-        + '<td class="ru-share" data-label="' + share + '">' + esc(row.share) + '</td></tr>';
-    }).join('') + '</tbody></table>';
+      var estimate = row === stats.outside ? ' class="ru-estimate"' : '';
+      var fill = row.percent ? '<i style="background-color:' + row.color + ';width:' + row.percent + '%"></i>' : '';
+      return '<tr' + estimate + '><td class="ru-share"><div><div class="ru-track">' + fill + '</div><b>' + esc(row.share) + '</b></div></td>'
+        + '<th scope="row">' + esc(row.name) + '</th>'
+        + fields.map(function(field) {
+          return '<td data-label="' + field.label + '">' + esc(field.value(row)) + '</td>';
+        }).join('') + '</tr>';
+    }).join('') + '</tbody></table></div>';
 }
 
-function relayReportNotes(data, stats) {
-  var other = data.other || {}, basis = stats.basis;
-  var weight = stats.outside?.charged ? '站内实扣与站外折算金额' : '站内实际扣费';
-  var parts = [];
-  if (basis && !stats.totals.charged) parts.push('暂无可用于分摊的扣费金额。');
-  else if (basis?.month) {
-    parts.push('按' + weight + '占比分摊整月月费。' + (data.period.closed
-      ? '分摊金额仅供参考。' : '本期进行中，试算随用量变化，不代表实际扣费。'));
-  } else if (basis?.value) {
-    parts.push('按' + weight + '占比分摊已用额度。每人的额度消耗均以整期 100% 为基准。');
-  } else if (data.cycle !== 'month') {
-    parts.push(basis ? '本期官方读数为 0%，暂按扣费展示占比。' : '缺少本期官方额度读数，仅展示扣费占比。');
+// 让排序中间的分界线朝上，把集中到一起的小扇区分到图的两侧。
+// 标签使用可换行的 HTML，按扇区中线的高度排序，避免压在一起或被画布裁切。
+function relayPieLayout(stats) {
+  var rows = stats.chartRows, total = stats.totals.charged;
+  var split = Math.floor(rows.length / 2);
+  var start = rows.length === 1 ? -0.25 : -rows.slice(0, split).reduce(function(sum, row) { return sum + row.charged; }, 0) / total;
+  var offset = start;
+  var labels = rows.map(function(row, index) {
+    var span = row.charged / total;
+    var angle = (offset + span / 2) * 2 * Math.PI;
+    offset += span;
+    return { row, index, x: Math.sin(angle), y: -Math.cos(angle) };
+  });
+  return { startAngle: 90 - start * 360, labels };
+}
+
+function relayPieMarkup(stats, layout) {
+  function group(left) {
+    return '<div class="ru-labels">' + layout.labels.filter(function(p) { return (p.x < 0) === left; })
+      .sort(function(a, b) { return a.y - b.y; }).map(function(p) {
+        return '<button type="button" class="ru-slice' + (p.row === stats.outside ? ' ru-estimate' : '') + '" data-slice="' + p.index
+          + '" style="--slice-color:' + p.row.color + ';--slice-order:' + (p.index + 1) + '">'
+          + '<i></i><span>' + esc(p.row.name) + '</span><b>' + esc(p.row.share) + '</b></button>';
+      }).join('') + '</div>';
   }
-  if (!stats.outside?.charged) parts.push('暂无站外扣费估算。');
-  var note = typeof other.note === 'string' ? other.note.trim() : '';
-  return '<p>' + parts.join('') + '</p>'
-    + (note ? '<p class="ru-basis"><b>' + RELAY_OUTSIDE_LABEL + '</b>' + esc(note) + '</p>' : '');
+  return '<div class="ru-pie' + (layout.labels.length > 18 ? ' ru-stacked' : '') + '">'
+    + '<div class="ru-chart"></div><svg class="ru-lines" aria-hidden="true"></svg>' + group(true) + group(false) + '</div>';
 }
 
-function relayReportChart(stats, metric, type) {
-  var rows = stats.chartRows;
-  var total = stats.totals[metric];
-  var estimated = stats.outside && stats.outside[metric];
-  var basis = metric === 'charged' && stats.basis;
+function relayPieConnect(pie, box, layout) {
+  var lines = pie.querySelector('.ru-lines');
+  if (!lines.clientWidth) return;
+  var x = box.offsetLeft + box.clientWidth / 2, y = box.offsetTop + box.clientHeight / 2;
+  var radius = Math.min(box.clientWidth, box.clientHeight) * 0.46;
+  lines.innerHTML = layout.labels.map(function(p) {
+    var label = pie.querySelector('[data-slice="' + p.index + '"]');
+    var side = p.x < 0 ? -1 : 1;
+    var tx = label.offsetLeft + (side < 0 ? label.offsetWidth + 4 : -4), ty = label.offsetTop + label.offsetHeight / 2;
+    var sx = x + radius * p.x, sy = y + radius * p.y;
+    return '<polyline points="' + sx + ',' + sy + ' ' + (x + side * (radius + 4)) + ',' + sy + ' ' + tx + ',' + ty
+      + '" stroke="' + p.row.color + '"/>';
+  }).join('');
+}
+
+function relayReportFieldValues(stats, row) {
+  return relayReportFields(stats).map(function(field) {
+    return '<span>' + field.label + '<b>' + esc(field.value(row)) + '</b></span>';
+  }).join('');
+}
+
+function relayReportChart(stats, layout) {
+  var rows = stats.chartRows, basis = stats.basis;
   var ink = relayChartInk('--text', '#22373c'), muted = relayChartInk('--text-soft', '#53676d');
   var surface = relayChartInk('--glass-strong', '#fff');
-  var values = rows.map(function(row) {
-    var itemStyle = { color: row.color };
-    if (row === stats.outside) {
-      itemStyle.decal = { color: 'rgba(255,255,255,.35)', dashArrayX: [1, 0], dashArrayY: [2, 4], rotation: -Math.PI / 4 };
-    }
-    return { name: row.name, value: row[metric], itemStyle: itemStyle };
-  });
-  var config = {
+  var center = basis ? basis.display : relayReportMoney(stats.totals.charged);
+  return {
     animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     animationDuration: 230,
+    title: {
+      text: center, subtext: basis ? basis.label : '扣费合计', left: 'center', top: 'center',
+      textStyle: { color: ink, fontSize: center.length > 9 ? 16 : 23, fontWeight: 650 },
+      subtextStyle: { color: muted, fontSize: 12 }, itemGap: 5
+    },
     tooltip: {
       trigger: 'item', confine: true, backgroundColor: surface, textStyle: { color: ink, fontSize: 12 },
       extraCssText: 'max-width:95%;white-space:normal;overflow-wrap:anywhere',
       formatter: function(p) {
         var row = rows[p.dataIndex];
-        var label = row === stats.outside && metric === 'charged' ? '站外折算' : RELAY_USER_METRICS[metric];
-        return esc(row.name) + '<br>' + label + (row === stats.outside ? ' ≈' : ' ') + esc(relayReportValue(metric, row[metric]))
-          + '<br>' + relayReportShareLabel(stats, metric) + ' ' + esc(row.share)
-          + (basis ? '<br>' + basis.column + ' ' + esc(row.allocation) : '');
+        return '<div class="ru-tip"><b>' + esc(row.name) + '</b><span>扣费占比<b>' + esc(row.share) + '</b></span>'
+          + relayReportFieldValues(stats, row) + '</div>';
       }
-    }
+    },
+    series: [{
+      type: 'pie', radius: ['52%', '92%'], startAngle: layout.startAngle, label: { show: false },
+      itemStyle: { borderColor: surface, borderWidth: 1.5, borderRadius: 3 }, emphasis: { scaleSize: 4 },
+      data: rows.map(function(row) {
+        var itemStyle = { color: row.color };
+        if (row === stats.outside) {
+          itemStyle.decal = { color: 'rgba(255,255,255,.35)', dashArrayX: [1, 0], dashArrayY: [2, 4], rotation: -Math.PI / 4 };
+        }
+        return { name: row.name, value: row.charged, itemStyle };
+      })
+    }]
   };
-  if (type === 'pie') {
-    var center = (estimated ? '≈' : '') + relayReportValue(metric, total, true);
-    var caption = estimated ? '站外约占 ' + stats.outside.share : '站内' + RELAY_USER_METRICS[metric];
-    if (basis && basis.value > 0) {
-      center = basis.display;
-      caption = basis.month ? '整月月费' : '本期已用额度';
-    }
-    config.title = {
-      text: center, subtext: caption,
-      left: 'center', top: 'center', textStyle: { color: ink, fontSize: center.length > 9 ? 14 : 17, fontWeight: 600 },
-      subtextStyle: { color: muted, fontSize: 11 }, itemGap: 4
-    };
-    config.series = [{
-      type: 'pie', radius: ['65%', '91%'], label: { show: false }, data: values,
-      itemStyle: { borderColor: surface, borderWidth: 2, borderRadius: 4 }, emphasis: { scaleSize: 4 }
-    }];
-  } else {
-    config.grid = { top: 14, right: 4, left: 0, bottom: 0, containLabel: true };
-    config.xAxis = {
-      type: 'category', data: rows.map(function(row) { return row.name; }),
-      axisTick: { show: false }, axisLine: { show: false },
-      axisLabel: { interval: 0, color: muted, fontSize: 11, rotate: rows.length > 6 ? 45 : 32, width: 60, overflow: 'truncate' }
-    };
-    config.yAxis = {
-      type: 'value', splitNumber: 4, minInterval: metric === 'imageRequests' ? 1 : 0,
-      splitLine: { lineStyle: { color: relayChartInk('--line', '#ddd') } },
-      axisLabel: { color: muted, fontSize: 10, formatter: function(v) { return relayReportValue(metric, v, true); } }
-    };
-    config.series = [{ type: 'bar', data: values, barMaxWidth: 36, itemStyle: { borderRadius: [4, 4, 0, 0] } }];
-  }
-  return config;
+}
+
+function relayReportSummary(stats) {
+  var totals = stats.totals, outside = stats.outside, basis = stats.basis;
+  return '<div class="ru-metrics' + (basis ? ' ru-has-basis' : '') + '">'
+    + (basis ? '<div>' + basis.label + '<strong>' + esc(basis.display)
+      + (basis.month ? '' : ' <small>/ 100%</small>') + '</strong></div>' : '')
+    + '<div title="站内实扣 ' + esc(relayReportMoney(stats.station.charged)) + '">'
+    + (outside?.charged ? '扣费（含站外折算）' : '实际扣费') + '<strong>' + esc(relayReportMoney(totals.charged)) + '</strong></div>'
+    + '<div title="站内 ' + relayReportTokens(stats.station.tokens) + '">Token' + (outside?.tokens ? '（含站外估算）' : '')
+    + '<strong>' + relayReportTokens(totals.tokens) + '</strong></div>'
+    + '<div>生图次数<strong>' + totals.imageRequests.toLocaleString('en-US') + ' <small>次 / '
+    + totals.images.toLocaleString('en-US') + ' 张</small></strong></div></div>';
 }
 
 function createRelayUserUsageView(key, root) {
-  var cycle = '', periodId = '', metric = 'charged', type = 'pie';
+  var cycle = '', periodId = '', type = 'pie';
   var report = null, chart = null, observer = null, request = 0, loading = false;
   var listVersion = -1, masked, theme, serverMasked = false, available = [];
   var session = captureAdminSession();
@@ -208,6 +225,7 @@ function createRelayUserUsageView(key, root) {
     }).join('');
     periods.hidden = !report || !report.periods.length;
     if (!report) return;
+    periods.title = report.period.inferred ? '周期时间为推算值' : report.partial ? '本期记录可能不完整' : '北京时间';
     periods.innerHTML = report.periods.map(function(p) {
       var start = relayReportTime(p.start), end = relayReportTime(p.end);
       if (end.slice(0, 5) === start.slice(0, 5)) end = end.slice(5);
@@ -221,55 +239,64 @@ function createRelayUserUsageView(key, root) {
     disposeChart();
     masked = _privacyMode || _privacyForced || serverMasked;
     theme = currentTheme();
-    var stats = relayReportStats(report, metric, masked);
-    var totals = stats.totals, outside = stats.outside, basis = stats.basis;
-    info.textContent = '站内 ' + report.users.length + ' 人 · ' + totals.requests.toLocaleString('en-US') + ' 次请求 · 截至 '
+    var stats = relayReportStats(report, masked);
+    info.textContent = '站内 ' + report.users.length + ' 人 · ' + stats.totals.requests.toLocaleString('en-US') + ' 次请求 · 截至 '
       + relayReportTime(report.asOf) + '（北京时间）';
-    var notices = [];
-    if (report.period.inferred) notices.push(cycle === 'month' ? '订阅周期为推算值' : '历史重置时间为推算值');
-    if (report.partial) notices.push('本期记录可能不完整');
-    var html = notices.length ? '<p class="ru-caution">' + notices.join('，') + '</p>' : '';
-    if (!stats.rows.length) {
-      result.innerHTML = html + '<p class="ru-message" role="status">'
-        + (basis ? basis.label + ' ' + esc(basis.display) + ' · ' : '')
-        + '本期暂无站内用量</p>' + relayReportNotes(report, stats);
-      return;
-    }
-    html += '<div class="ru-metrics' + (basis ? ' ru-has-basis' : '') + '" role="group" aria-label="选择占比指标">'
-      + (basis ? '<div class="ru-basis-total">' + basis.label + '<strong>' + esc(basis.display)
-        + (basis.month ? '' : ' <small>/ 100%</small>') + '</strong>'
-        + (basis.month ? '<span>' + (report.period.closed ? '按本期占比分摊' : '按当前占比试算') + '</span>'
-          : '<progress max="100" value="' + basis.value + '" aria-label="本期已用额度"></progress>') + '</div>' : '')
-      + Object.keys(RELAY_USER_METRICS).map(function(id) {
-        var count = id === 'imageRequests' ? ' <small>次 / ' + totals.images.toLocaleString('en-US') + ' 张</small>' : '';
-        var estimated = outside && outside[id];
-        var label = RELAY_USER_METRICS[id];
-        if (estimated) label = id === 'charged' ? '扣费（含站外折算）' : 'Token（含站外估算）';
-        return '<button type="button" data-metric="' + id + '" aria-pressed="' + (metric === id) + '">'
-          + label
-          + '<strong>' + (estimated ? '≈' : '') + esc(relayReportValue(id, totals[id])) + count + '</strong>'
-          + (estimated ? '<span>' + (id === 'charged' ? '站内实扣 ' : '站内 ') + esc(relayReportValue(id, stats.station[id])) + '</span>' : '') + '</button>';
-      }).join('') + '</div>';
-    var title = metric === 'charged' ? '扣费分布' : RELAY_USER_METRICS[metric] + '分布';
-    if (metric === 'charged' && type === 'pie' && basis?.value) title = basis.month ? basis.column : '已用额度分布';
-    result.innerHTML = html + '<div class="ru-breakdown"><div class="ru-plot"><div class="ru-chart-head">'
-      + '<b>' + title + '</b><div class="rc-seg" role="group" aria-label="图表类型">'
+    var title = '扣费占比' + (stats.basis?.month ? ' · ' + stats.basis.column : '');
+    var head = '<div class="ru-chart-head"><b>' + title + '</b><div class="rc-seg" role="group" aria-label="图表类型">'
       + ['pie', 'bar'].map(function(id) {
         return '<button type="button" data-chart="' + id + '" aria-pressed="' + (type === id) + '"'
           + (type === id ? ' class="active"' : '') + '>' + (id === 'pie' ? '饼图' : '柱状图') + '</button>';
-      }).join('') + '</div></div><div class="ru-chart-scroll"><div class="ru-chart" aria-hidden="true"></div></div>'
-      + (outside && outside[metric] ? '<div class="ru-legend"><i style="background-color:' + outside.color + '"></i>'
-        + RELAY_OUTSIDE_LABEL + '<b>' + relayReportShareLabel(stats, metric) + ' ' + esc(outside.share) + '</b></div>' : '') + '</div>'
-      + '<div class="ru-table">' + relayReportTable(stats, metric) + '</div></div>' + relayReportNotes(report, stats);
-    var box = result.querySelector('.ru-chart');
-    if (!totals[metric]) {
-      box.textContent = '本期无' + RELAY_USER_METRICS[metric];
+      }).join('') + '</div></div>';
+    var html = relayReportSummary(stats) + head;
+    if (!stats.rows.length || (type === 'pie' && !stats.chartRows.length)) {
+      result.innerHTML = html + '<p class="ru-message" role="status">' + (stats.rows.length ? '本期暂无扣费记录' : '本期暂无用量') + '</p>';
       return;
     }
-    if (type === 'bar') box.style.minWidth = stats.chartRows.length * 26 + 50 + 'px';
+    if (type === 'bar') {
+      result.innerHTML = html + relayReportTable(stats);
+      return;
+    }
+    var layout = relayPieLayout(stats);
+    result.innerHTML = html + relayPieMarkup(stats, layout);
+    var pie = result.querySelector('.ru-pie'), box = result.querySelector('.ru-chart');
     chart = echarts.init(box);
-    chart.setOption(relayReportChart(stats, metric, type));
-    observer = new ResizeObserver(function() { if (chart) chart.resize(); });
+    chart.setOption(relayReportChart(stats, layout));
+    // 极小切片也可通过标签悬浮、键盘聚焦或触摸查看完整明细。
+    pie.querySelectorAll('[data-slice]').forEach(function(label) {
+      var index = Number(label.dataset.slice);
+      function show(event) {
+        if (!chart) return;
+        var stacked = !pie.querySelector('.ru-lines').clientWidth;
+        if (stacked && event.type === 'mouseenter') return;
+        chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: index });
+        if (stacked) {
+          // 点击图下方的标签时，图本身可能已滚出屏幕。
+          pie.querySelector('.ru-inline-tip')?.remove();
+          label.insertAdjacentHTML('beforeend', '<span class="ru-inline-tip">' + relayReportFieldValues(stats, stats.chartRows[index]) + '</span>');
+          label.scrollIntoView({ block: 'nearest' });
+        } else {
+          chart.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: index });
+        }
+      }
+      function hide(event) {
+        if (!chart || (event.type === 'mouseleave' && label.querySelector('.ru-inline-tip'))) return;
+        label.querySelector('.ru-inline-tip')?.remove();
+        chart.dispatchAction({ type: 'downplay', seriesIndex: 0, dataIndex: index });
+        chart.dispatchAction({ type: 'hideTip' });
+      }
+      label.addEventListener('mouseenter', show);
+      label.addEventListener('focus', show);
+      label.addEventListener('click', show);
+      label.addEventListener('mouseleave', hide);
+      label.addEventListener('blur', hide);
+    });
+    observer = new ResizeObserver(function() {
+      if (!chart || !box.isConnected) return;
+      chart.resize();
+      relayPieConnect(pie, box, layout);
+    });
+    observer.observe(pie);
     observer.observe(box);
   }
 
@@ -332,11 +359,10 @@ function createRelayUserUsageView(key, root) {
       renderControls();
       return;
     }
-    if (!report) return;
-    if (action.metric) metric = action.metric;
-    if (action.chart) type = action.chart;
+    if (!report || !action.chart) return;
+    type = action.chart;
     render();
-    result.querySelector('[aria-pressed="true"][' + (action.metric ? 'data-metric' : 'data-chart') + ']').focus({ preventScroll: true });
+    result.querySelector('[aria-pressed="true"][data-chart]').focus({ preventScroll: true });
   });
   periods.addEventListener('change', function() {
     // 进行中的选项始终跟随下一次重置，主动选择的历史期保持固定。
