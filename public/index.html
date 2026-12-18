@@ -812,6 +812,7 @@
       <span class="last-updated" id="lastUpdated"></span>
       <a class="header-btn" href="./models.html">模型调用</a>
       <button class="header-btn" id="schedulerBtn" style="display:none" onclick="openScheduler()">智能调度</button>
+      <button class="header-btn" id="affinityBtn" style="display:none" onclick="openAffinity()">账号亲和</button>
       <button class="header-btn" id="mgmtBtn">管理账号</button>
       <button class="header-btn" id="logoutBtn" type="button" onclick="logoutAdmin()" hidden>退出登录</button>
       <button class="header-btn" id="refreshBtn" style="display: none;">全部刷新</button>
@@ -977,6 +978,12 @@
       <div class="modal-body" id="schedulerBody"></div>
     </div>
   </div>
+  <div class="modal-overlay" id="affinityOverlay">
+    <div class="modal schedule-modal" role="dialog" aria-modal="true" aria-labelledby="affinityTitle">
+      <div class="modal-header"><h3 id="affinityTitle">账号亲和分配</h3><button class="modal-close" aria-label="关闭账号亲和" onclick="closeModal('affinityOverlay')">&times;</button></div>
+      <div class="modal-body" id="affinityBody"></div>
+    </div>
+  </div>
   <script src="js/app/core.js?v=20261215-jimeng"></script>
   <script src="js/app/theme.js?v=20261218"></script>
   <script src="js/app/glm-model.js?v=20261127-waterline"></script>
@@ -999,6 +1006,7 @@
   <script src="js/app/account-tokens.js?v=20261201-relay-parity"></script>
   <script src="js/app/relay-chart.js?v=20261201-session-view"></script>
   <script src="js/app/scheduler.js?v=20261218-private"></script>
+  <script src="js/app/affinity.js?v=20261218-affinity"></script>
   <script src="js/app/data.js?v=20261215-jimeng"></script>
 </body>
 </html>

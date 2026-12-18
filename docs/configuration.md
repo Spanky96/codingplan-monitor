@@ -12,6 +12,12 @@
 | `ACCOUNT_SECRET` | 空 | 账号凭证加密密钥(AES-256-GCM)。建议 `openssl rand -base64 32` 生成,**本地与服务器保持一致**才能互拷 `accounts.json`;未配置时从 `ADMIN_PASSWORD` 派生(此后改管理密码会导致旧密文解不开,解不开时按明文兜底并告警) |
 | `ACCOUNTS_FILE` | `./accounts.json` | 账号数据文件路径(Docker 持久化用,本地留空) |
 | `RISK_SWEEP_INTERVAL_MINUTES` | `240` | 智谱风控批量巡检间隔(分钟)。后台定时拉取全部个人版账号的 `risk/info` 等级,回写账号与缓存并留存 `risk-history.json` 趋势;`0` 关闭 |
+| `AFFINITY_REBALANCE_HOURS` | `24` | 账号亲和自动重排间隔(小时);`0` 关闭。监控端按公司 IP + 日均用量聚类为访客指派首选上游账号并推送中转站,详见 docs/smart-scheduling.md 的「账号亲和分配」 |
+| `AFFINITY_COMPANY_IP_PREFIXES` | `192.168.` | 公司内网网段前缀(逗号分隔);命中才参与账号绑定,其余访客走共享池兜底 |
+| `AFFINITY_HIGH_DAILY_TOKENS` | `100000` | 高用量阈值(统计窗口内日均 tokens);达到者独占干净账号,其余凑同账号 |
+| `AFFINITY_MAX_COHORT` | `5` | 每账号编组上限(含高用量主用户) |
+| `AFFINITY_MIN_VISITS` | `5` | 窗口内最小访问次数,不足者不绑定 |
+| `AFFINITY_WINDOW_DAYS` | `7` | 用量统计窗口天数 |
 | `NODE_ENV` | `development` | 运行环境 |
 | `TELECOMJS_CHROME_PATH` | 自动发现 | 智云抓取所用 Chrome/Chromium 可执行文件路径 |
 | `JIMENG_BRIDGE_URL` | 空 | 即梦官方 CLI 网桥根地址，服务端请求其 `GET /v1/account`。使用 HTTPS 或可信内网，不带查询参数、密钥或账号信息。 |

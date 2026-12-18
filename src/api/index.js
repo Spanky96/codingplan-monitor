@@ -29,6 +29,7 @@ module.exports = function(app) {
     var subscriptionWeights = require('./routes/relay-subscriptions')(app);
     registerWeights(app, subscriptionWeights);
     require('./routes/scheduler')(app);
+    require('./routes/affinity')(app);
     registerRelay(app);
     registerKeys(app);
     registerIpWhitelistBatch(app);

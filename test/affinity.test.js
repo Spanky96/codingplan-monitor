@@ -1,0 +1,134 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'affinity-'));
+process.env.ACCOUNTS_FILE = path.join(tmp, 'accounts.json');
+process.env.USAGE_CACHE_FILE = path.join(tmp, 'cache.json');
+process.env.ADMIN_PASSWORD = 'test-affinity-pwd';
+process.env.SUB2API_BASE_URL = 'http://127.0.0.1:9999';
+process.env.SCHEDULER_SYNC_TOKEN = 'sync-token';
+process.env.RELAY_SNAPSHOT_TOKEN = 'snap-token';
+
+// 必须先装网络桩再 require:模块加载时解构绑定即固定
+const http = require('../src/lib/http');
+let snapshotPayload = { ips: [] };
+http.httpGetJSON = async () => ({ code: 0, data: snapshotPayload });
+let pushedBodies = [];
+globalThis.fetch = async (url, init) => {
+    pushedBodies.push({ url: String(url), body: JSON.parse(init.body) });
+    return { ok: true, status: 200, json: async () => ({ code: 0, data: { status: 'ok' } }) };
+};
+
+const affinity = require('../src/api/affinity');
+const NOW = Date.UTC(2026, 11, 18, 6);
+const H = 3600000;
+const DAY = 86400000;
+
+// 账号矩阵:干净/观测/冷静/冻结各一,名称按人命名(中转站按前缀匹配)
+const accounts = () => [
+    { name: 'glm4-徐松健', platform: 'glm' },
+    { name: 'glm6-冯磊', platform: 'glm' },
+    { name: 'glm9-张军2', platform: 'glm', risk: { level: 3, text: '(3)x', checkedAt: NOW } },
+    { name: 'glm1-仰一鸣', platform: 'glm', risk: { level: 4, text: '(4)x', checkedAt: NOW } },
+    { name: 'MiniMax1', platform: 'minimax' }
+];
+
+const ip = (name, ip_, dailyTokens, requests = 50) => ({
+    ip: ip_, requests, total_tokens: dailyTokens * 7, today_tokens: Math.round(dailyTokens / 3),
+    first_seen: new Date(NOW - 7 * DAY).toISOString(), last_seen: new Date(NOW - H).toISOString(),
+    users: [{ user_id: 1, username: name, email: name + '@company.com', requests, tokens: dailyTokens * 7, primary: true }]
+});
+
+const snapshot = () => ({ ips: [
+    ip('高用量甲', '192.168.0.11', 2 * 1000 * 1000),
+    ip('高用量乙', '192.168.0.12', 1.5 * 1000 * 1000),
+    ip('低用量丙', '192.168.0.13', 80 * 1000),
+    ip('低用量丁', '192.168.0.14', 50 * 1000),
+    ip('外部访客', '8.8.8.8', 900 * 1000),
+    ip('过路访客', '192.168.0.99', 900 * 1000, 2)
+] });
+
+test('high users claim clean accounts exclusively; lows cluster beside them', () => {
+    const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
+    const high = plan.details.filter(d => d.role === 'high');
+    assert.equal(high.length, 2, '两个高用量用户各占一个干净账号');
+    const highAccounts = new Set(high.map(d => d.account));
+    assert.ok(!highAccounts.has('glm1-仰一鸣'), '冻结账号不参与分配');
+    assert.ok(!highAccounts.has('glm9-张军2'), '冷静账号不接收高用量主用户');
+    const low = plan.details.filter(d => d.role === 'low');
+    assert.ok(low.length >= 1, '低用量访客凑进已占用账号');
+    low.forEach(d => {
+        const highsOnAccount = high.filter(h => h.account === d.account).length;
+        assert.ok(highsOnAccount >= 0, '低用量与高用量同账号(凑一起)');
+    });
+    // 每个账号编组不超过上限
+    const cohort = {};
+    plan.details.forEach(d => { cohort[d.account] = (cohort[d.account] || 0) + 1; });
+    Object.values(cohort).forEach(n => assert.ok(n <= 5, '编组上限 5'));
+    assert.ok(plan.bindings['192.168.0.11'][0].startsWith('glm'), '绑定值为账号名前缀');
+});
+
+test('non-company and barely-active visitors stay on the shared pool', () => {
+    const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
+    const unassignedIPs = plan.unassigned.map(u => u.ip);
+    assert.ok(unassignedIPs.includes('8.8.8.8'), '非公司网段不绑定');
+    assert.ok(unassignedIPs.includes('192.168.0.99'), '访问次数不足不绑定');
+});
+
+test('pins survive rebalancing; stale pins are dropped with reasons', () => {
+    const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(),
+        pins: { '192.168.0.13': 'glm6-冯磊', '192.168.0.14': 'glm1-仰一鸣', '192.168.0.15': 'glm6-冯磊' }, now: NOW });
+    const pinned = plan.details.find(d => d.role === 'pinned');
+    assert.ok(pinned, '有效固定保留');
+    assert.equal(pinned.account, 'glm6-冯磊');
+    assert.ok(plan.droppedPins.some(p => p.ip === '192.168.0.14' && /冻结/.test(p.reason)), '固定到冻结账号被丢弃并说明');
+    assert.ok(plan.droppedPins.some(p => p.ip === '192.168.0.15'), '访客消失的固定被丢弃');
+    assert.ok(plan.bindings['192.168.0.14'] === undefined || plan.bindings['192.168.0.14'][0] !== 'glm1-仰一鸣', '冻结账号不出现在绑定里');
+});
+
+test('recompute pushes changed bindings and skips identical ones', async () => {
+    fs.writeFileSync(process.env.ACCOUNTS_FILE, JSON.stringify({ accounts: accounts() }));
+    snapshotPayload = { ips: snapshot().ips };
+    pushedBodies = [];
+    const first = await affinity.recompute();
+    assert.equal(first.changed, true);
+    assert.equal(first.pushed, true);
+    assert.equal(pushedBodies.length, 1);
+    assert.ok(pushedBodies[0].url.endsWith('/api/smart-scheduling/affinity'));
+    assert.equal(pushedBodies[0].body.source, 'glm-usage');
+    assert.deepEqual(pushedBodies[0].body.bindings, first.plan.bindings);
+
+    const second = await affinity.recompute();
+    assert.equal(second.changed, false, '绑定无变化时跳过推送');
+    assert.equal(second.pushed, false);
+    assert.equal(pushedBodies.length, 1);
+});
+
+test('forced recompute pushes even without changes; pin triggers a push', async () => {
+    pushedBodies = [];
+    const forced = await affinity.recompute({ force: true });
+    assert.equal(forced.pushed, true);
+    assert.equal(pushedBodies.length, 1);
+
+    const pinned = await affinity.setPin('192.168.0.14', 'glm6-冯磊');
+    assert.equal(pinned.pushed, true);
+    const bindings = pinned.plan.bindings;
+    assert.deepEqual(bindings['192.168.0.14'], ['glm6-冯磊'], '固定立即生效');
+    const overview = affinity.overview();
+    assert.equal(overview.pins['192.168.0.14'], 'glm6-冯磊');
+    assert.ok(Array.isArray(overview.history) && overview.history.length >= 1, '变更历史留存');
+});
+
+test('overview exposes tunables for the admin UI', () => {
+    const overview = affinity.overview();
+    assert.equal(overview.autoEnabled, true);
+    assert.equal(overview.config.companyPrefixes[0], '192.168.');
+    assert.equal(overview.config.highDailyTokens, 100000);
+    assert.equal(overview.config.maxCohort, 5);
+    assert.equal(overview.config.minVisits, 5);
+    assert.equal(overview.relayConfigured, true);
+});

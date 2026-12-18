@@ -118,6 +118,8 @@ function schedulerSummaryHTML(showPeak) {
 function renderSchedulerSummary() {
   var btn = document.getElementById('schedulerBtn'), bar = document.getElementById('schedulerSummary');
   if (btn) btn.style.display = isAdmin() && FEATURES.relayEnabled ? '' : 'none';
+  var affinityBtn = document.getElementById('affinityBtn');
+  if (affinityBtn) affinityBtn.style.display = isAdmin() && FEATURES.relayEnabled ? '' : 'none';
   var view = document.getElementById('scheduleViewControls'), toggle = document.getElementById('scheduleViewToggle');
   if (view) view.style.display = isAdmin() && FEATURES.relayEnabled ? '' : 'none';
   if (toggle) {
