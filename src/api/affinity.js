@@ -23,14 +23,16 @@ function intEnv(name, fallback) {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 var windowDays = Math.max(1, intEnv('AFFINITY_WINDOW_DAYS', 7));
-var highDailyTokens = intEnv('AFFINITY_HIGH_DAILY_TOKENS', 100000);
+var highDailyTokens = intEnv('AFFINITY_HIGH_DAILY_TOKENS', 20000);
 var maxCohort = intEnv('AFFINITY_MAX_COHORT', 5);
 var minVisits = intEnv('AFFINITY_MIN_VISITS', 5);
 var rebalanceHoursRaw = process.env.AFFINITY_REBALANCE_HOURS;
 var rebalanceHours = rebalanceHoursRaw != null && String(rebalanceHoursRaw).trim() !== ''
     ? (parseInt(rebalanceHoursRaw, 10) || 0) : 24;
-// 公司内网网段前缀:命中才算公司访客,参与账号绑定;其余访客走共享池兜底
-var companyPrefixes = (process.env.AFFINITY_COMPANY_IP_PREFIXES || '192.168.')
+// 公司内网/出口网段前缀:配置了才做网段过滤(命中才参与绑定)。留空(默认)=
+// 不按网段过滤,信任活跃度判定——真实部署里访客多走公网域名,出口是运营商 IP,
+// 前缀过滤反而会把所有人挡在外面。
+var companyPrefixes = (process.env.AFFINITY_COMPANY_IP_PREFIXES || '')
     .split(',').map(function(p) { return p.trim(); }).filter(Boolean);
 
 var status = { lastRunAt: 0, nextRunAt: 0, lastError: '', lastSummary: null, pushedAt: 0 };
@@ -91,7 +93,8 @@ function visitorOf(entry, now) {
         requests: entry.requests || 0,
         todayTokens: entry.today_tokens || 0,
         dailyTokens: Math.round((entry.total_tokens || 0) / seenDays),
-        company: companyPrefixes.some(function(prefix) { return entry.ip.indexOf(prefix) === 0; }),
+        company: !companyPrefixes.length || companyPrefixes.some(function(prefix) { return entry.ip.indexOf(prefix) === 0; }),
+        recurring: Number.isFinite(firstSeen) && firstSeen <= now - 24 * 3600000,
         active: (entry.requests || 0) >= minVisits
     };
 }
@@ -119,7 +122,7 @@ function targetAccounts(accounts, now) {
 function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now() }) {
     var allVisitors = (snapshot.ips || []).map(function(entry) { return visitorOf(entry, now); })
         .sort(function(a, b) { return b.dailyTokens - a.dailyTokens; });
-    var visitors = allVisitors.filter(function(v) { return v.active && v.company; });
+    var visitors = allVisitors.filter(function(v) { return v.active && v.company && v.recurring; });
     var targets = targetAccounts(accounts, now);
     var byName = {};
     targets.forEach(function(t) { byName[t.name] = t; });
@@ -144,16 +147,18 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now() }) 
         }
     });
 
-    // 2. 高用量主用户:每个干净/观测账号至多 1 个,按账号顺序(干净优先)轮转
+    // 2. 高用量主用户:干净账号每账号至多 1 个,按日均用量降序与账号顺序一一配对
+    // 「一个日均高用量的带几个用量低的凑一起」。地板阈值只防止把近零用量的访客
+    // 推上主用户位;高/低的分位主要由干净账号数决定。
+    var highSlots = targets.filter(function(t) { return t.capacity >= 1 && highs[t.name] < 1 && cohort[t.name] < maxCohort; });
     var highPool = visitors.filter(function(v) { return !assigned[v.ip] && v.dailyTokens >= highDailyTokens; });
-    var lowPool = visitors.filter(function(v) { return !assigned[v.ip] && v.dailyTokens < highDailyTokens; });
-    highPool.forEach(function(visitor) {
-        var target = targets.find(function(t) { return t.capacity >= 0.7 && highs[t.name] < 1 && cohort[t.name] < maxCohort; });
-        if (!target) return; // 高用量用户多于干净账号:不硬塞,留共享池
+    highPool.slice(0, highSlots.length).forEach(function(visitor, i) {
+        var target = highSlots[i];
         assigned[visitor.ip] = { account: target.name, role: 'high' };
         load[target.name] += visitor.dailyTokens;
         cohort[target.name] += 1; highs[target.name] += 1;
     });
+    var lowPool = visitors.filter(function(v) { return !assigned[v.ip]; });
 
     // 3. 低用量访客:凑进负载/容量最低、编组未满的账号
     lowPool.forEach(function(visitor) {
@@ -168,15 +173,15 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now() }) 
 
     var bindings = {}, details = [], unassigned = [];
     allVisitors.forEach(function(v) {
-        if (!v.active || !v.company) {
+        if (!v.active || !v.company || !v.recurring) {
             unassigned.push({ ip: v.ip, label: v.label, dailyTokens: v.dailyTokens, requests: v.requests,
-                reason: v.company ? '访问次数过少,走共享池' : '非公司网段,走共享池' });
+                reason: !v.company ? '非公司网段,走共享池' : !v.recurring ? '访客未满一天,观察后自动绑定' : '访问次数过少,走共享池' });
             return;
         }
         var a = assigned[v.ip];
         if (!a) {
             unassigned.push({ ip: v.ip, label: v.label, dailyTokens: v.dailyTokens, requests: v.requests,
-                reason: '编组已满或高用量超出干净账号数,走共享池' });
+                reason: '编组已满,走共享池' });
             return;
         }
         bindings[v.ip] = [a.account];

@@ -43,7 +43,7 @@ curl -X POST -H "X-Auth-Password: <密码>" -H 'Content-Type: application/json' 
 
    固定到被冻结/已移除的账号会被丢弃并在 `droppedPins` 里说明原因;操作前先看该账号风控等级(`curl -H "X-Auth-Password: <密码>" http://192.168.0.20:8886/api/risk`)。
 
-3. **改聚类阈值**:都是 env,在服务器 `/home/lwroot0/codingplan-monitor/.env`(以容器内实际为准)设置后 `docker compose up -d`(监控目录):`AFFINITY_HIGH_DAILY_TOKENS`(高用量阈值,默认 100000 日均)、`AFFINITY_MAX_COHORT`(每账号编组上限,默认 5)、`AFFINITY_COMPANY_IP_PREFIXES`(公司网段前缀,逗号分隔,默认 `192.168.`)、`AFFINITY_MIN_VISITS`(最小访问次数,默认 5)、`AFFINITY_WINDOW_DAYS`(统计窗口,默认 7)、`AFFINITY_REBALANCE_HOURS`(重排间隔,默认 24,0 关闭)。
+3. **改聚类阈值**:都是 env,在服务器 `/home/lwroot0/codingplan-monitor/.env`(以容器内实际为准)设置后 `docker compose up -d`(监控目录):`AFFINITY_HIGH_DAILY_TOKENS`(高用量地板阈值,默认 20000 日均;高/低分位主要由干净账号数决定)、`AFFINITY_MAX_COHORT`(每账号编组上限,默认 5)、`AFFINITY_COMPANY_IP_PREFIXES`(公司出口网段前缀,逗号分隔,默认空=不过滤;访客走公网域名时出口是运营商 IP,别乱配)、`AFFINITY_MIN_VISITS`(最小访问次数,默认 5)、`AFFINITY_WINDOW_DAYS`(统计窗口,默认 7)、`AFFINITY_REBALANCE_HOURS`(重排间隔,默认 24,0 关闭)。
 4. **改分配算法本身**:改 `src/api/affinity.js` 的 `computeAssignment`(纯函数,`test/affinity.test.js` 有覆盖),按 glm-usage 仓库流程:TDD → `npm test` → commit → 部署(见下)。
 
 ## 部署(生产 = lwai-dev,本机严禁 docker)

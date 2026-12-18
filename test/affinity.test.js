@@ -12,6 +12,7 @@ process.env.ADMIN_PASSWORD = 'test-affinity-pwd';
 process.env.SUB2API_BASE_URL = 'http://127.0.0.1:9999';
 process.env.SCHEDULER_SYNC_TOKEN = 'sync-token';
 process.env.RELAY_SNAPSHOT_TOKEN = 'snap-token';
+process.env.AFFINITY_COMPANY_IP_PREFIXES = '192.168.';
 
 // 必须先装网络桩再 require:模块加载时解构绑定即固定
 const http = require('../src/lib/http');
@@ -43,13 +44,19 @@ const ip = (name, ip_, dailyTokens, requests = 50) => ({
     users: [{ user_id: 1, username: name, email: name + '@company.com', requests, tokens: dailyTokens * 7, primary: true }]
 });
 
+const ipEntry = (name, ipAddr, dailyTokens, requests = 50, firstSeenDaysAgo = 7) => ({
+    ip: ipAddr, requests, total_tokens: dailyTokens * 7, today_tokens: Math.round(dailyTokens / 3),
+    first_seen: new Date(NOW - firstSeenDaysAgo * DAY).toISOString(), last_seen: new Date(NOW - H).toISOString(),
+    users: [{ user_id: 1, username: name, email: name + '@company.com', requests, tokens: dailyTokens * 7, primary: true }]
+});
 const snapshot = () => ({ ips: [
-    ip('高用量甲', '192.168.0.11', 2 * 1000 * 1000),
-    ip('高用量乙', '192.168.0.12', 1.5 * 1000 * 1000),
-    ip('低用量丙', '192.168.0.13', 80 * 1000),
-    ip('低用量丁', '192.168.0.14', 50 * 1000),
-    ip('外部访客', '8.8.8.8', 900 * 1000),
-    ip('过路访客', '192.168.0.99', 900 * 1000, 2)
+    ipEntry('高用量甲', '192.168.0.11', 2 * 1000 * 1000),
+    ipEntry('高用量乙', '192.168.0.12', 1.5 * 1000 * 1000),
+    ipEntry('低用量丙', '192.168.0.13', 80 * 1000),
+    ipEntry('低用量丁', '192.168.0.14', 50 * 1000),
+    ipEntry('外部访客', '8.8.8.8', 900 * 1000),
+    ipEntry('过路访客', '192.168.0.99', 900 * 1000, 2),
+    ipEntry('新访客戊', '192.168.0.15', 400 * 1000, 30, 0.02)
 ] });
 
 test('high users claim clean accounts exclusively; lows cluster beside them', () => {
@@ -77,6 +84,9 @@ test('non-company and barely-active visitors stay on the shared pool', () => {
     const unassignedIPs = plan.unassigned.map(u => u.ip);
     assert.ok(unassignedIPs.includes('8.8.8.8'), '非公司网段不绑定');
     assert.ok(unassignedIPs.includes('192.168.0.99'), '访问次数不足不绑定');
+    assert.ok(unassignedIPs.includes('192.168.0.15'), '访客未满一天不绑定');
+    const newbie = plan.unassigned.find(u => u.ip === '192.168.0.15');
+    assert.ok(/未满一天/.test(newbie.reason), '未满一天的未绑定原因可见');
 });
 
 test('pins survive rebalancing; stale pins are dropped with reasons', () => {
@@ -127,7 +137,7 @@ test('overview exposes tunables for the admin UI', () => {
     const overview = affinity.overview();
     assert.equal(overview.autoEnabled, true);
     assert.equal(overview.config.companyPrefixes[0], '192.168.');
-    assert.equal(overview.config.highDailyTokens, 100000);
+    assert.equal(overview.config.highDailyTokens, 20000);
     assert.equal(overview.config.maxCohort, 5);
     assert.equal(overview.config.minVisits, 5);
     assert.equal(overview.relayConfigured, true);
