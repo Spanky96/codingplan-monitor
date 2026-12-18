@@ -9,6 +9,8 @@ npm-debug.log
 !.env.example
 accounts.json
 *.relay-subscriptions.json
+*.user-usage.json
+*.user-usage.json.*.tmp
 *.relay-subscriptions.json.*.tmp
 *.jimeng-day.json
 *.jimeng-day.json.*.tmp

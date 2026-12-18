@@ -2,6 +2,12 @@
 
     function closeModal(id) {
       document.getElementById(id).classList.remove('active');
+      if (id === 'modalOverlay' && typeof relayDetailKey !== 'undefined' && relayDetailKey) {
+        resetRelayUserUsage();
+        relayDetailKey = null;
+        document.getElementById('modalBody').innerHTML = '';
+        document.getElementById('modalTitle').textContent = '账号详情';
+      }
       if (id === 'telecomLoginOverlay') stopTelecomLogin(true);
       if (id === 'modalOverlay' && _usageCharts[_detailIndex]) {
         _usageCharts[_detailIndex].dispose();

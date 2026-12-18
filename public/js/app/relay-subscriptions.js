@@ -12,6 +12,7 @@ var relayUsageTimer = null, relayCardRefreshes = new Map(), relayManualReadings 
 var relayTelemetry = new Map(), relayTelemetrySession = null;
 var relayTelemetryRequest = 0, relayTelemetryPending = false, relayTelemetryStartedAt = null;
 var relayTelemetryExpiry = null, relayDetailKey = null;
+var relayUserUsageView = null;
 var _relayWeightEditKey = null;
 
 function resetRelayTelemetry() {
@@ -487,15 +488,24 @@ function openRelaySubscriptionDetail(key) {
   relayDetailKey = key;
   document.getElementById('modalOverlay').classList.add('active');
   syncRelaySubscriptionDetail();
+  document.getElementById('modalBody').scrollTop = 0;
+}
+
+function resetRelayUserUsage() {
+  if (!relayUserUsageView) return;
+  relayUserUsageView.destroy();
+  relayUserUsageView = null;
+  document.getElementById('modalOverlay').classList.remove('has-user-usage');
 }
 
 function syncRelaySubscriptionDetail() {
   if (!relayDetailKey) return;
-  if (_detailIndex >= 0) { relayDetailKey = null; return; }
+  if (_detailIndex >= 0) { resetRelayUserUsage(); relayDetailKey = null; return; }
   var overlay = document.getElementById('modalOverlay');
   var row = relayDashboardRows(relayVisibleUsage(), true).find(function(candidate) { return candidate.item.key === relayDetailKey; });
   var title = document.getElementById('modalTitle'), body = document.getElementById('modalBody');
   if (!row || !overlay.classList.contains('active')) {
+    resetRelayUserUsage();
     relayDetailKey = null;
     overlay.classList.remove('active');
     title.textContent = '账号详情';
@@ -508,12 +518,25 @@ function syncRelaySubscriptionDetail() {
   var badges = relayTelemetryBadges(row.item);
   var telemetry = canViewRelaySubscriptionTelemetry();
   var showDispatch = telemetry || (isAdmin() && Number.isFinite(row.item.weight));
-  body.innerHTML = '<div class="relay-detail"><div class="relay-detail-source">' + platform
+  var summary = '<div class="relay-detail"><div class="relay-detail-source">' + platform
     + '<span class="relay-quota-caption">Sub2API · 只读监控</span><span class="card-status ' + status.css + '">' + status.label + '</span></div>'
     + '<section class="info-section"><h3 class="info-section-title">额度与重置</h3>' + relayQuotaHTML(row.item, false) + '</section>'
     + (showDispatch ? '<section class="info-section"><h3 class="info-section-title">' + (telemetry ? '调度与今日 Token' : '调度') + '</h3>'
       + '<div class="relay-telemetry">' + badges.dispatch + (telemetry ? badges.tokens : '') + '</div>'
       + (telemetry ? relayAccountTokenDetailHTML((relayTelemetryFor(row.item.key) || {}).tokens) : '') + '</section>' : '') + '</div>';
+  if (row.platform !== 'openai' || row.item.hasUserUsage !== true) {
+    resetRelayUserUsage();
+    body.innerHTML = summary;
+    return;
+  }
+  // 调度和额度轮询只替换本区，避免打断用户的历史选择或销毁图表。
+  if (!relayUserUsageView) {
+    overlay.classList.add('has-user-usage');
+    body.innerHTML = '<section id="relayUserUsage" aria-label="用户用量"></section><div id="relayQuotaSummary"></div>';
+    relayUserUsageView = createRelayUserUsageView(row.item.key, document.getElementById('relayUserUsage'));
+  }
+  document.getElementById('relayQuotaSummary').innerHTML = summary;
+  relayUserUsageView.sync(row.item.privacyMasked === true);
 }
 
 // ============ 导入订阅权重配置(管理员):复用本地账号的弹窗模板与策略预览 ============

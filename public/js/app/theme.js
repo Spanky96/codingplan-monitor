@@ -26,6 +26,7 @@
       // 详情图表若已打开,按新主题配色重绘
       var cont = _detailIndex >= 0 ? document.getElementById('chartContainer-' + _detailIndex) : null;
       if (cont && cont._chartLoaded && _chartPeriod[_detailIndex]) loadUsageChart(_detailIndex, _chartPeriod[_detailIndex]);
+      if (typeof relayUserUsageView !== 'undefined' && relayUserUsageView) relayUserUsageView.sync();
       // 中转站面板模型色随主题切换色阶(槽位不变,仅色值换档)
       if (canViewRelayActivity() && typeof renderActivityPanel === 'function') renderActivityPanel();
     }

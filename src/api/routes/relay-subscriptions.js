@@ -10,6 +10,7 @@ const { createSubscriptionStore } = require('../relay-subscription-store');
 const { createRelaySubscriptionClient, RelayRequestError, PAGE_SIZE } = require('../relay-subscription-client');
 const { createSubscriptionUsage } = require('../relay-subscription-usage');
 const { createSubscriptionTelemetry } = require('../relay-subscription-telemetry');
+const { createUserUsage, reader, isLan, inScope, CYCLES } = require('../relay-user-usage');
 
 const ACCOUNTS_ROUTE = '/api/relay/accounts';
 const SUBSCRIPTIONS_ROUTE = '/api/relay/subscriptions';
@@ -55,7 +56,7 @@ function subscriptionWeight(row, windows) {
         weightExhausted: score ? score.exhausted : false, weightConfig: cfg };
 }
 
-function dashboardRecords(rows, readings, { admin, masked }) {
+function dashboardRecords(rows, readings, { admin, masked, details }) {
     const aliases = new Map();
     return rows.map(row => {
         const count = (aliases.get(row.platform) || 0) + 1;
@@ -67,6 +68,7 @@ function dashboardRecords(rows, readings, { admin, masked }) {
         return {
             key: row.key, source: 'relay', name: masked ? label + count : row.name,
             platform: row.platform, type: row.type, ...reading, windows,
+            ...(details?.eligible(row) && inScope(reading) && { hasUserUsage: true }),
             ...(admin ? { isPublic: row.isPublic, ...subscriptionWeight(row, windows) } : {}),
             ...(masked ? { privacyMasked: true } : {}),
             ...(planLabel && { planLabel })
@@ -167,7 +169,7 @@ function registerManager(app, store, client, usage) {
     }));
 }
 
-function registerMonitoring(app, store, usage) {
+function registerMonitoring(app, store, usage, details) {
     app.post(SUBSCRIPTIONS_ROUTE + '/refresh', adminMiddleware, parseBody, responseHandler(async (req, res) => {
         const key = req.body?.key;
         if (!isSubscriptionKey(key)) return res.status(400).json({ error: '监控标识无效' });
@@ -176,7 +178,7 @@ function registerMonitoring(app, store, usage) {
         const readings = await usage.get([row], true, { manual: true });
         const current = store.list().find(link => link.key === key);
         if (!current) return res.status(404).json({ error: '未找到监控关联' });
-        const [item] = dashboardRecords([current], readings, { admin: true, masked: false });
+        const [item] = dashboardRecords([current], readings, { admin: true, masked: false, details: isLan(req) ? details : null });
         res.json({ item });
     }));
 
@@ -188,8 +190,38 @@ function registerMonitoring(app, store, usage) {
         // Re-check after I/O so an unlinked row cannot reappear from an in-flight request.
         const current = store.list().filter(row => visible(row) && readings.has(row.key));
         const masked = !admin && privacy.forcedPrivacy({ headers: req.headers, socket: req.socket, connection: req.connection });
-        res.json({ items: dashboardRecords(current, readings, { admin, masked }) });
+        res.json({ items: dashboardRecords(current, readings, { admin, masked, details: isLan(req) ? details : null }) });
     }));
+}
+
+function registerUserUsage(app, store, usage, details) {
+    app.get(SUBSCRIPTIONS_ROUTE + '/:key/user-usage', responseHandler(async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        if (!isLan(req)) return res.status(403).json({ error: '仅限局域网直连查看' });
+        const { cycle, period } = req.query;
+        if ((cycle !== undefined && !CYCLES.includes(cycle)) ||
+            (period !== undefined && (typeof period !== 'string' || !/^\d{1,15}$/.test(period)))) {
+            return res.status(400).json({ error: '查询周期无效' });
+        }
+        const link = () => store.list().find(row => row.key === req.params.key &&
+            details.eligible(row) && (row.isPublic || isAuthed(req)));
+        const missing = () => res.status(404).json({ error: '未找到监控关联' });
+        const row = link();
+        if (!row) return missing();
+        const reading = (await usage.get([row])).get(row.key);
+        if (!inScope(reading) || !link()) return missing();
+        let result;
+        try {
+            const masked = !isAuthed(req) && privacy.forcedPrivacy({ headers: req.headers, socket: req.socket });
+            result = await details.report(row, cycle, period, masked);
+        } catch {
+            return res.status(502).json({ error: '分用户用量暂时不可用，请稍后重试' });
+        }
+        if (!link()) return missing();
+        if (!result) return res.status(404).json({ error: '未找到该周期的用量' });
+        res.json(result);
+    }));
+    details.start(store, usage);
 }
 
 function registerTelemetry(app, store, client) {
@@ -235,7 +267,15 @@ module.exports = function registerRelaySubscriptions(app) {
     const usage = createSubscriptionUsage(client);
     registerManager(app, store, client, usage);
     if (!config.relaySubscriptionUsageEnabled) return;
-    registerMonitoring(app, store, usage);
+    let details;
+    if (config.relayUserUsageIds.length && config.relaySnapshotToken) {
+        details = createUserUsage({
+            accountsFile: config.accountsFile, ids: config.relayUserUsageIds,
+            read: reader(config.sub2apiBaseUrl, config.relaySnapshotToken)
+        });
+        registerUserUsage(app, store, usage, details);
+    }
+    registerMonitoring(app, store, usage, details);
     if (config.relaySubscriptionTelemetryOptIn) registerTelemetry(app, store, client);
     monitor = { store, usage };
     return subscriptionWeightEntries;

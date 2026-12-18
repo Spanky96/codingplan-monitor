@@ -1,0 +1,147 @@
+'use strict';
+
+const DAY = 86400000;
+const WINDOWS = { seven_day: 7 * DAY, five_hour: 5 * 3600000 };
+const CYCLES = [...Object.keys(WINDOWS), 'month'];
+const iso = time => new Date(time).toISOString();
+
+// Count calendar months from the original UTC billing instant. Never step
+// through February and lose the 29th/30th/31st on subsequent months.
+function monthOffset(anchor, offset) {
+    const d = new Date(anchor);
+    const day = d.getUTCDate();
+    d.setUTCMonth(d.getUTCMonth() + offset, 1);
+    const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    d.setUTCDate(Math.min(day, last));
+    return d.getTime();
+}
+
+function observeMonth(list, expiry, now, created) {
+    if (!Number.isFinite(expiry)) return;
+    const a = new Date(expiry), b = new Date(now);
+    let n = (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + b.getUTCMonth() - a.getUTCMonth();
+    if (monthOffset(expiry, n) <= now) n++;
+    const next = monthOffset(expiry, n);
+    const last = list.at(-1);
+    // Renewal may update an initially projected cutoff. Sealed cycles stay immutable.
+    if (last && last.end > now && !last.final) {
+        if (last.inferred && n <= 0 && next > last.start && next - last.start <= 32 * DAY) {
+            last.end = next;
+            last.inferred = false;
+        }
+        return;
+    }
+    const pending = [];
+    for (let i = n; i > n - 12; i--) {
+        const end = monthOffset(expiry, i);
+        if (end <= created || end <= (last?.end ?? 0)) break;
+        let start = monthOffset(expiry, i - 1);
+        if (last && Math.abs(start - last.end) <= DAY) start = last.end;
+        if (last) start = Math.max(start, last.end);
+        pending.unshift({ start, end, inferred: i > 0 });
+        if (start <= created || (last && start <= last.end)) break;
+    }
+    list.push(...pending);
+}
+
+function observeReset(list, cycle, reading, observed, created, now) {
+    const end = Date.parse(reading?.resets_at);
+    const duration = WINDOWS[cycle];
+    let start = end - duration;
+    if (!Number.isFinite(end) || start > now || end <= created) return;
+    const previous = list.at(-1);
+    // The relay can recompute the same reset a few seconds apart.
+    if (previous && (end - previous.end < 60000 || observed < previous.start)) return;
+    // The Codex "reset after" header can be stamped after a long stream.
+    // A new window cannot predate a confirmed sample of the previous one.
+    if (previous?.sample && start < previous.sample.at - 60000 && reading.used_percent >= previous.sample.pct) return;
+    if (previous && start < previous.end) {
+        if (previous.final) start = previous.end;
+        else {
+            // An early quota reset closes the old period at the new start.
+            previous.end = start;
+            delete previous.asOf;
+        }
+    }
+    // Only the latest observed reset is authoritative. Older weeks are useful
+    // estimates, whereas backfilling every five hours would invent idle windows.
+    if (cycle === 'seven_day') {
+        const missing = [];
+        const floor = Math.max(created, previous?.end || 0);
+        for (let t = start; t > floor && t - floor >= (previous ? duration : 1) && missing.length < 12; t -= duration) {
+            missing.unshift({ start: Math.max(t - duration, previous?.end || 0), end: t, inferred: true });
+        }
+        list.push(...missing);
+    }
+    list.push({ start, end });
+}
+
+function observePeriods(state, meta, unlimited) {
+    const now = Date.parse(meta.generated_at), created = Date.parse(meta.created_at);
+    if (!Number.isFinite(now) || !Number.isFinite(created) || created > now) throw new Error('Invalid relay clock');
+    state.created = created;
+    for (const key of CYCLES) state[key] ||= [];
+    for (const cycle of Object.keys(WINDOWS)) {
+        if (cycle === 'five_hour' && unlimited) continue;
+        observeReset(state[cycle], cycle, meta[cycle], Date.parse(meta.observed_at), created, now);
+    }
+    observeMonth(state.month, Date.parse(meta.subscription_expires_at), now, created);
+}
+
+// Only attribute a positive jump when the relay request count did not change.
+// Require a separate, sustained sample of relay spend before attaching dollars.
+function observeOther(state, cycle, meta) {
+    const p = state[cycle].at(-1);
+    const reading = meta[cycle], at = Date.parse(meta.observed_at);
+    const pct = reading?.used_percent;
+    if (!p || p.final || !p.users || !(p.start <= at && at < p.end) || !Number.isFinite(pct) ||
+        pct < 0 || pct > 100 || !(Math.abs(Date.parse(reading.resets_at) - p.end) < 60000)) return;
+    const requests = p.users.reduce((sum, u) => sum + u.requests, 0);
+    const cost = p.users.reduce((sum, u) => sum + u.cost, 0);
+    const base = p.sample;
+    if (base && at <= base.at) return;
+    p.sample = { at, pct, requests, cost };
+    if (!base || pct < base.pct || requests < base.requests || cost < base.cost) return;
+    const delta = pct - base.pct;
+    if (requests === base.requests && delta >= 2 && base.at < at) {
+        p.outside = (p.outside || 0) + delta;
+        if (cycle === 'seven_day') {
+            const month = state.month.at(-1);
+            if (month && !month.final && month.start <= base.at && at < month.end) {
+                month.outside = (month.outside || 0) + delta;
+            }
+        }
+    } else if (requests > base.requests) {
+        p.measuredCost = (p.measuredCost || 0) + cost - base.cost;
+        p.measuredPct = (p.measuredPct || 0) + delta;
+    }
+}
+
+function estimate(state, cycle, p) {
+    if (!p.outside) return null;
+    const basis = state[cycle === 'month' ? 'seven_day' : cycle];
+    const recent = basis.filter(row => row.start < p.end && row.measuredPct >= 10 && row.measuredCost > 0).slice(-4);
+    const perPoint = recent.reduce((sum, row) => sum + row.measuredCost, 0) /
+        recent.reduce((sum, row) => sum + row.measuredPct, 0);
+    return { percent: p.outside, cost: Number.isFinite(perPoint) ? p.outside * perPoint : null };
+}
+
+function describe(p, now) {
+    return { id: String(p.start), start: iso(p.start), end: iso(p.end), closed: p.end <= now, inferred: !!p.inferred };
+}
+
+function periodReport(state, cycle, id, now, masked) {
+    const cycles = CYCLES.filter(key => state[key]?.length);
+    const selected = cycle || cycles[0];
+    const rows = state[selected];
+    const p = id ? rows?.find(period => String(period.start) === id) : rows?.at(-1);
+    if (!p?.users) return null;
+    return {
+        cycle: selected, cycles, periods: rows.map(row => describe(row, now)).reverse(),
+        period: describe(p, now), asOf: iso(p.asOf), partial: p.start < state.created || !!p.inferred,
+        users: p.users.map((user, i) => masked ? { ...user, name: '用户' + (i + 1) } : user),
+        other: p.final ? p.other : estimate(state, selected, p)
+    };
+}
+
+module.exports = { CYCLES, monthOffset, observePeriods, observeOther, estimate, periodReport };

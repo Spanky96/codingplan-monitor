@@ -88,3 +88,10 @@
 ### 前端展示
 
 管理员登录后,每张卡片左上角显示 `W {最终权重}` 徽标(配色:0 红 / 1-3 橙 / 4-7 蓝 / 8-10 绿),点击弹出权重配置(默认权重 + 策略 + 策略值 + 实时预览),保存后徽标即时刷新;非管理员不显示。
+
+
+### 局域网 OpenAI 用户用量
+
+当订阅卡片返回 `hasUserUsage: true` 时，使用 `GET /api/relay/subscriptions/:key/user-usage`。路径使用卡片的不透明 key。可选 `cycle` 为 `seven_day`、`five_hour`、`month`，默认优先 7 天。传 `period` 可选择该周期下返回的历史 ID，默认最近一期。无需提交管理密码即可查看公开项。仅限直连局域网的请求，管理员也不能通过外网查看。
+
+返回 `cycles`、`periods`、所选 `cycle` 和 `period`、截止时间 `asOf`、记录不完整标记 `partial`、用户汇总 `users` 和可空的站外估算 `other`。日期用 ISO 8601，`closed` 表示已截止，`inferred` 表示边界由历史推算。用户名以外不返回用户 ID、邮箱、密钥或请求明细。统计口径与配置见[中转站集成](relay-integration.md#openai-订阅的用户用量)。

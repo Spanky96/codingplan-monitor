@@ -1,0 +1,153 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
+const { isIP } = require('node:net');
+const { isPrivateIp, isExternalRequest } = require('./privacy');
+const { hasUnlimitedFiveHour, isSubscriptionKey } = require('./relay-subscription-data');
+const { CYCLES, observePeriods, observeOther, estimate, periodReport } = require('./relay-user-periods');
+
+const POLL_MS = 60000;
+const SETTLE_DELAY = 90000;
+const iso = time => new Date(time).toISOString();
+const localIp = ip => isIP(ip) && isPrivateIp(ip);
+
+// Separate from the optional privacy mode and from any admin authorization.
+// Only the direct LAN listener is intended to serve personal breakdowns.
+function isLan(req) {
+    if (!localIp(req.socket?.remoteAddress) || isExternalRequest(req)) return false;
+    if (['forwarded', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'x-real-ip', 'cf-connecting-ip']
+        .some(key => req.headers[key] !== undefined)) return false;
+    const match = /^(?:\[([\da-f:]+)\]|([\d.]+|localhost))(?::\d{1,5})?$/i.exec(req.headers.host || '');
+    return !!match && (match[2] === 'localhost' || !!localIp(match[1] || match[2]));
+}
+
+function reader(baseUrl, token) {
+    const url = new URL(baseUrl + '/api/account-user-usage-snapshot');
+    if (!['http:', 'https:'].includes(url.protocol) || !localIp(url.hostname.replace(/^\[|\]$/g, '')) ||
+        url.username || url.password || url.search || url.hash) throw new Error('需要配置中转站内网 IP 地址');
+    return async function read(id, periods) {
+        const ranges = periods.map(p => ({ start: iso(p.start), end: iso(p.end) }));
+        const response = await fetch(url, {
+            method: 'POST', signal: AbortSignal.timeout(10000), redirect: 'error',
+            headers: { 'Content-Type': 'application/json', 'X-Snapshot-Token': token },
+            body: JSON.stringify({ account_id: id, ranges })
+        });
+        if (!response.ok) {
+            await response.body?.cancel();
+            throw new Error('Unable to read snapshot');
+        }
+        const { code, data } = await response.json();
+        if (code !== 0 || !Number.isFinite(Date.parse(data?.generated_at)) ||
+            !Array.isArray(data.results) || data.results.length !== periods.length) throw new Error('Invalid snapshot');
+        return data;
+    };
+}
+
+function normalizeUsers(rows) {
+    if (!Array.isArray(rows)) throw new Error('Missing user totals');
+    const names = new Map();
+    return rows.map(({ name, cost, charged, tokens, images, imageRequests, requests }, index) => {
+        if (![cost, charged].every(x => Number.isFinite(x) && x >= 0) ||
+            ![tokens, images, imageRequests, requests].every(x => Number.isSafeInteger(x) && x >= 0)) {
+            throw new Error('Invalid user totals');
+        }
+        const label = typeof name === 'string' && !name.includes('@') && name.trim().slice(0, 100) || '用户' + (index + 1);
+        const count = (names.get(label) || 0) + 1;
+        names.set(label, count);
+        return { name: count === 1 ? label : label + ' (' + count + ')', cost, charged, tokens, images, imageRequests, requests };
+    }).sort((a, b) => b.cost - a.cost);
+}
+
+async function readFile(file) {
+    try { return JSON.parse(await fs.readFile(file, 'utf8')); }
+    catch (err) {
+        if (err.code === 'ENOENT') return {};
+        throw err;
+    }
+}
+
+async function persist(file, state) {
+    const temp = file + '.' + randomUUID() + '.tmp';
+    try {
+        await fs.writeFile(temp, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
+        await fs.rename(temp, file);
+    } finally { await fs.rm(temp, { force: true }); }
+}
+
+function createUserUsage({ accountsFile, ids, read, now = Date.now }) {
+    const pending = new Map();
+    function eligible(row) {
+        return row?.platform === 'openai' && row.type === 'oauth' && ids.includes(row.id) && isSubscriptionKey(row.key);
+    }
+
+    async function collect(row) {
+        const file = accountsFile + '.' + row.key + '.user-usage.json';
+        const state = await readFile(file);
+        if (now() < state.refreshAt) return state;
+        const meta = await read(row.id, []);
+        observePeriods(state, meta, hasUnlimitedFiveHour(row));
+        const periods = CYCLES.flatMap(cycle => state[cycle].filter(p => !p.final));
+        let time = Date.parse(meta.generated_at);
+        for (let offset = 0; offset < periods.length; offset += 32) {
+            const batch = periods.slice(offset, offset + 32);
+            const totals = await read(row.id, batch);
+            time = Date.parse(totals.generated_at);
+            batch.forEach((p, index) => {
+                p.users = normalizeUsers(totals.results[index]);
+                p.asOf = Math.min(p.end, time);
+            });
+        }
+        for (const key of ['seven_day', 'five_hour']) observeOther(state, key, meta);
+        for (const cycle of CYCLES) {
+            for (const p of state[cycle]) {
+                if (p.final || p.end + SETTLE_DELAY > time) continue;
+                p.other = estimate(state, cycle, p);
+                p.final = true;
+                delete p.sample;
+            }
+        }
+        // Re-read after a short grace period for in-flight log writes. All
+        // queries use [start, end) even before the final snapshot is sealed.
+        state.refreshAt = Math.min(time + POLL_MS, ...periods.map(p => p.end > time ? p.end : p.end + SETTLE_DELAY)
+            .filter(t => t > time));
+        await persist(file, state);
+        return state;
+    }
+
+    function sync(row) {
+        if (!eligible(row)) throw new Error('Invalid subscription');
+        if (!pending.has(row.key)) {
+            pending.set(row.key, collect(row).finally(() => pending.delete(row.key)));
+        }
+        return pending.get(row.key);
+    }
+
+    async function report(row, cycle, id, masked) {
+        const state = await sync(row);
+        return periodReport(state, cycle, id, now(), masked);
+    }
+
+    function start(store, usage) {
+        async function tick() {
+            try {
+                const rows = store.list().filter(eligible);
+                const readings = await usage.get(rows);
+                for (const row of rows) {
+                    if (!inScope(readings.get(row.key))) continue;
+                    try { await sync(row); }
+                    catch { console.warn('OpenAI 订阅用量采集失败，将自动重试', row.id); }
+                }
+            } catch { console.warn('暂时无法读取 OpenAI 订阅关联'); }
+            setTimeout(tick, POLL_MS).unref();
+        }
+        tick();
+    }
+    return { eligible, report, start };
+}
+
+function inScope(reading) {
+    return !!reading && (!reading.reason || reading.reason === 'no_usage');
+}
+
+module.exports = { createUserUsage, isLan, inScope, reader, CYCLES };

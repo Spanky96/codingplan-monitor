@@ -37,7 +37,7 @@ const server = app.listen(0, ${JSON.stringify(LOOPBACK)}, () => process.send(ser
 process.on('message', () => server.close(() => process.disconnect()));
 `;
 
-async function startApp(t, dir, baseUrl, { key = SCOPED_KEY, privacy = 'off', accountsUrl = '', nodeEnv = 'test' } = {}) {
+async function startApp(t, dir, baseUrl, { key = SCOPED_KEY, privacy = 'off', accountsUrl = '', nodeEnv = 'test', userUsageIds = '' } = {}) {
     const child = spawn(process.execPath, ['-e', BOOTSTRAP], {
         cwd: dir,
         env: {
@@ -49,6 +49,7 @@ async function startApp(t, dir, baseUrl, { key = SCOPED_KEY, privacy = 'off', ac
             SUB2API_ACCOUNTS_BASE_URL: accountsUrl,
             SUB2API_ADMIN_API_KEY: key,
             RELAY_SNAPSHOT_TOKEN: SNAPSHOT_TOKEN,
+            SUB2API_USER_USAGE_IDS: userUsageIds,
             PRIVACY_MODE: privacy,
             ACCOUNTS_FILE: join(dir, 'accounts.json'),
             USAGE_CACHE_FILE: join(dir, 'usage-cache.json'),
@@ -125,7 +126,7 @@ function directoryPage(url, accounts) {
     return { items, page, page_size: pageSize, total: matches.length, pages: Math.max(1, Math.ceil(matches.length / pageSize)) };
 }
 
-async function fakeRelay(t, accounts = [], { batch = () => ({ usage: {}, errors: {} }), redirect, allowUsage = () => true } = {}) {
+async function fakeRelay(t, accounts = [], { batch = () => ({ usage: {}, errors: {} }), redirect, allowUsage = () => true, userSnapshot } = {}) {
     let calls = [];
     const server = createServer(async (req, res) => {
         try {
@@ -134,6 +135,11 @@ async function fakeRelay(t, accounts = [], { batch = () => ({ usage: {}, errors:
             for await (const chunk of req) rawBody += chunk;
             const body = rawBody ? JSON.parse(rawBody) : null;
             calls = [...calls, { path: url.pathname, query: url.searchParams, method: req.method, headers: req.headers, body }];
+            if (url.pathname === '/api/account-user-usage-snapshot' && userSnapshot) {
+                if (req.method !== 'POST' || req.headers['x-snapshot-token'] !== SNAPSHOT_TOKEN ||
+                    url.search || req.headers['x-api-key']) return send(res, 403, { code: 403 });
+                return envelope(res, await userSnapshot(body));
+            }
             if (req.headers['x-api-key'] !== SCOPED_KEY) return send(res, 401, { code: 401, message: RAW_FAILURE });
             if (req.method === 'GET' && url.pathname === UPSTREAM_ACCOUNTS) {
                 if (!redirect) return envelope(res, directoryPage(url, accounts));
@@ -564,5 +570,54 @@ test('/api/weights exports imported subscription weights for password holders on
     // 关联文件损坏:订阅权重不可用,但不能拖垮本地账号的权重同步
     await writeFile(join(dir, 'accounts.json.relay-subscriptions.json'), '{not json');
     assert.deepEqual(json(await restarted.request(authed)), { [clash]: 1 });
+    for (const file of await readdir(dir)) assertRedacted(await readFile(join(dir, file), 'utf8'));
+});
+
+test('user breakdown is LAN-only even for admins, allowlisted and rechecked after I/O', { timeout: TIMEOUT_MS }, async t => {
+    let waitForReport;
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+    const relay = await fakeRelay(t, [account(106), account(107), account(108)], {
+        batch: ({ account_ids }) => ({ usage: Object.fromEntries(account_ids.map(id => [id, validUsage()])) }),
+        userSnapshot: async ({ account_id, ranges }) => {
+            if (waitForReport && ranges.length) {
+                entered.resolve();
+                await resume.promise;
+            }
+            const now = Date.now();
+            return {
+                created_at: new Date(now - 86400000), observed_at: new Date(now), generated_at: new Date(now),
+                subscription_expires_at: new Date(now + 5 * 86400000),
+                seven_day: { resets_at: new Date(now + 2 * 86400000), used_percent: 40 },
+                results: ranges.map(() => [{ id: 5, name: 'Test user', account_id, email: ACCOUNT_EMAIL,
+                    cost: 8.5, charged: 1.7, tokens: 304, requests: 4, imageRequests: 1, images: 2 }])
+            };
+        }
+    });
+    const dir = await fixtureDir(t);
+    const app = await startApp(t, dir, relay.baseUrl, { userUsageIds: '106,107', privacy: 'full' });
+    for (const id of [106, 107, 108]) await select(app, id, id !== 107);
+    const guest = { admin: false };
+    const [first, privateItem, unlisted] = json(await app.request(USAGE)).items;
+    assert.equal(first.hasUserUsage, true);
+    assert.equal(unlisted.hasUserUsage, undefined);
+    const external = { ip: '203.0.113.7' };
+    assert.ok(json(await app.request(USAGE, external)).items.every(x => !x.hasUserUsage));
+    const detail = item => SUBSCRIPTIONS + '/' + item.key + '/user-usage';
+    for (const item of [privateItem, unlisted, { key: '106' }]) json(await app.request(detail(item), guest), 404);
+    json(await app.request(detail(first), external), 403);
+    json(await app.request(detail(first) + '?cycle=other', guest), 400);
+    json(await app.request(detail(first) + '?period=../somefile', guest), 400);
+    const report = json(await app.request(detail(first) + '?cycle=month', guest));
+    assert.equal(report.cycle, 'month');
+    assert.deepEqual(report.users, [{ name: '用户1', cost: 8.5, charged: 1.7, tokens: 304, requests: 4, images: 2, imageRequests: 1 }]);
+    assert.equal(json(await app.request(detail(first))).users[0].name, 'Test user');
+    json(await app.request(detail(first) + '?period=12345', guest), 404);
+    await app.request(SUBSCRIPTIONS + '/107', { method: 'PATCH', body: { isPublic: true } });
+    waitForReport = true;
+    const pending = app.request(detail(privateItem), guest);
+    await entered.promise;
+    json(await app.request(SUBSCRIPTIONS + '/107', { method: 'PATCH', body: { isPublic: false } }));
+    resume.resolve();
+    json(await pending, 404);
     for (const file of await readdir(dir)) assertRedacted(await readFile(join(dir, file), 'utf8'));
 });

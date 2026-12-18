@@ -500,6 +500,7 @@
     /* ===== Modal ===== */
     .modal-overlay { position: fixed; inset: 0; background: rgba(15,23,42,.5); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); z-index: 1000; display: none; justify-content: center; align-items: center; }
     .modal-overlay.active { display: flex; }
+    #modalOverlay .modal { width: calc(100vw - 50px); max-width: calc(100vw - 50px); }
     .modal { background: var(--glass-strong); backdrop-filter: blur(28px) saturate(160%); -webkit-backdrop-filter: blur(28px) saturate(160%); border: 1px solid var(--glass-border); border-radius: 18px; width: 560px; max-width: 92vw; max-height: 85vh; box-shadow: 0 24px 60px rgba(15,23,42,.3); animation: modalIn .25s ease; display: flex; flex-direction: column; overflow: hidden; }
     @keyframes modalIn { from { opacity: 0; transform: translateY(24px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
     .modal-header { padding: 18px 24px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
@@ -761,6 +762,7 @@
     .theme-overlay { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 9999; pointer-events: none; }
   </style>
   <link rel="stylesheet" href="scheduler.css">
+  <link rel="stylesheet" href="relay-user-usage.css?v=20261218">
   <script src="js/echart/echarts.min.js"></script>
   <script>
     // 子路径部署适配:页面挂在路径前缀下(如 https://host/glm/)时,
@@ -888,10 +890,10 @@
 
   <!-- 详情 Modal -->
   <div class="modal-overlay" id="modalOverlay">
-    <div class="modal" style="width:calc(100vw - 50px);max-width:calc(100vw - 50px)">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <div class="modal-header">
         <h3 id="modalTitle">账号详情</h3>
-        <button class="modal-close" onclick="closeModal('modalOverlay')">&times;</button>
+        <button class="modal-close" aria-label="关闭账号详情" onclick="closeModal('modalOverlay')">&times;</button>
       </div>
       <div class="modal-body" id="modalBody"></div>
     </div>
@@ -976,11 +978,12 @@
     </div>
   </div>
   <script src="js/app/core.js?v=20261215-jimeng"></script>
-  <script src="js/app/theme.js?v=20261116-comparison"></script>
+  <script src="js/app/theme.js?v=20261218"></script>
   <script src="js/app/glm-model.js?v=20261127-waterline"></script>
   <script src="js/app/platform-helpers.js?v=20261215-jimeng"></script>
   <script src="js/app/status.js?v=20261120-tooltip"></script>
-  <script src="js/app/relay-subscriptions.js?v=20261207-relay-weight"></script>
+  <script src="js/app/relay-subscriptions.js?v=20261218"></script>
+  <script src="js/app/relay-user-usage.js?v=20261218"></script>
   <script src="js/app/relay-import.js?v=20261201-relay-header"></script>
   <script src="js/app/jimeng.js?v=20261215-jimeng-total"></script>
   <script src="js/app/cards.js?v=20261215-jimeng-credits"></script>
@@ -988,7 +991,7 @@
   <script src="js/app/keys.js"></script>
   <script src="js/app/accounts.js?v=20261215-jimeng"></script>
   <script src="js/app/telecom-login.js?v=20261201-session-view"></script>
-  <script src="js/app/modals.js?v=20261201-session-view"></script>
+  <script src="js/app/modals.js?v=20261218"></script>
   <script src="js/app/batch-ip.js?v=20261201-session-view"></script>
   <script src="js/app/weights.js?v=20261207-relay-weight"></script>
   <script src="js/app/capacity.js?v=20261201-relay-parity"></script>

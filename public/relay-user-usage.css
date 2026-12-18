@@ -1,0 +1,87 @@
+#modalOverlay.has-user-usage .modal {
+  width: 1080px;
+  max-width: calc(100vw - 32px);
+  max-height: 92vh;
+}
+.has-user-usage .modal-header { padding-block: 14px; }
+.has-user-usage .modal-header h3 { min-width: 0; overflow-wrap: anywhere; }
+.has-user-usage .modal-close { flex-shrink: 0; }
+.has-user-usage .modal-body { overscroll-behavior: contain; }
+#relayUserUsage { color: var(--text-soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+#relayUserUsage button, #relayUserUsage select { font-family: inherit; cursor: pointer; }
+#relayUserUsage button:focus-visible, #relayUserUsage select:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#relayUserUsage [data-reload] { color: var(--accent); font-size: 12px; background: none; border: none; padding: 5px 8px; border-radius: 6px; }
+#relayUserUsage [data-reload]:hover { background: var(--accent-soft); }
+#relayUserUsage [data-reload]:disabled { cursor: wait; opacity: .6; }
+.ru-head, .ru-filters, .ru-chart-head { display: flex; align-items: center; gap: 12px; }
+.ru-head { flex-wrap: wrap; gap: 4px 12px; }
+.ru-head h3 { color: var(--text); font-size: 16px; font-weight: 650; }
+.ru-head button { margin-left: auto; }
+.ru-info { line-height: 1.6; }
+.ru-filters { margin: 12px 0; justify-content: space-between; flex-wrap: wrap; }
+.ru-filters select { min-width: 0; max-width: 100%; padding: 7px 10px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text); background: var(--glass-soft); border: 1px solid var(--line); border-radius: 8px; }
+:root.dark .ru-filters select { color-scheme: dark; }
+#relayUserUsage .rc-seg { border-color: var(--line); border-radius: 8px; }
+#relayUserUsage .rc-seg button { color: var(--text-soft); padding: 8px 14px; font-size: 12px; }
+#relayUserUsage .rc-seg button:hover { color: var(--accent); }
+#relayUserUsage .rc-seg button.active { background: var(--accent); color: var(--glass-strong); font-weight: 600; }
+.ru-caution { color: var(--warn); line-height: 1.6; margin-bottom: 10px; }
+.ru-message { padding: 68px 0; text-align: center; font-size: 13px; }
+.ru-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 16px 0 22px; }
+.ru-metrics button { font-size: 12px; text-align: left; font-variant-numeric: tabular-nums; padding: 12px 16px; border-radius: 10px; color: var(--text-soft); background: var(--glass-soft); border: 1px solid var(--line); }
+.ru-metrics strong { display: block; margin-top: 5px; color: var(--text); font-size: 21px; font-weight: 650; overflow-wrap: anywhere; }
+.ru-metrics small { font-weight: 500; font-size: 13px; }
+.ru-metrics button:hover { border-color: var(--accent-soft-bd); }
+.ru-metrics button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.ru-metrics button[aria-pressed="true"] strong { color: inherit; }
+.ru-breakdown { display: grid; grid-template-columns: minmax(0, 31%) minmax(0, 1fr); gap: 24px; margin-bottom: 16px; }
+.ru-plot { align-self: start; min-width: 0; }
+.ru-chart-head { justify-content: space-between; color: var(--text); font-size: 13px; margin-bottom: 6px; }
+#relayUserUsage .ru-chart-head button { padding: 5px 10px; }
+.ru-chart-scroll { overflow-x: auto; scrollbar-width: thin; }
+.ru-chart { height: 216px; width: 100%; display: grid; place-items: center; }
+.ru-table { overflow: auto; scrollbar-width: thin; max-height: 350px; }
+.ru-table table { width: 100%; border-spacing: 0; color: var(--text); font-size: 12px; }
+.ru-table td, .ru-table th { text-align: right; font-weight: 450; padding: 10px 7px; white-space: nowrap; border-bottom: 1px solid var(--line); }
+.ru-table th:first-child { text-align: left; white-space: normal; overflow-wrap: anywhere; min-width: 85px; max-width: 165px; }
+.ru-table thead th { position: sticky; top: 0; color: var(--text-soft); background: var(--glass-strong); font-size: 11.5px; font-weight: 500; }
+.ru-table tbody tr:hover { background: var(--glass-soft); }
+.ru-table i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; }
+.ru-table .ru-share, .ru-table .ru-active, .ru-table th[aria-sort] { font-weight: 650; color: var(--accent); }
+.ru-result > p:not(.ru-caution, .ru-message) { font-size: 11.5px; line-height: 1.8; }
+.ru-result b { color: var(--text); font-weight: 600; }
+#relayQuotaSummary { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 16px; }
+#relayQuotaSummary .info-section { margin-bottom: 0; }
+#relayQuotaSummary .info-section + .info-section { margin-top: 16px; }
+#relayQuotaSummary .info-section:first-of-type { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
+#relayQuotaSummary .info-section:first-of-type > :not(.limit-row) { grid-column: 1 / -1; justify-self: start; }
+#relayQuotaSummary .limit-row { margin: 0; }
+#relayQuotaSummary .relay-detail-source { margin-bottom: 10px; }
+#relayQuotaSummary .info-section-title { font-size: 13px; padding-bottom: 4px; }
+
+@media (max-width: 930px) {
+  .ru-breakdown { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .ru-metrics button { padding: 10px; }
+  .ru-metrics strong { font-size: 18px; }
+}
+@media (max-width: 720px) {
+  #modalOverlay.has-user-usage .modal { max-width: calc(100vw - 16px); max-height: 95dvh; }
+  .has-user-usage .modal-header, .has-user-usage .modal-body { padding: 14px; }
+  .ru-info { order: 1; width: 100%; font-size: 11px; }
+  .ru-filters { gap: 8px; }
+  .ru-filters select, .ru-filters .rc-seg { width: 100%; }
+  #relayUserUsage .ru-filters .rc-seg button { flex: 1; padding: 9px 2px; }
+  .ru-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0 16px; }
+  .ru-metrics strong { font-size: clamp(15px, 4vw, 18px); }
+  .ru-chart { height: 175px; }
+  .ru-table { max-height: none; }
+  .ru-table table, .ru-table tbody { display: block; }
+  .ru-table thead { position: absolute; clip-path: inset(50%); height: 1px; width: 1px; overflow: hidden; }
+  .ru-table tr { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 18px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .ru-table th, .ru-table td { padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .ru-table th:first-child { max-width: none; min-width: 0; font-size: 13px; font-weight: 600; }
+  .ru-table .ru-share { grid-area: 1 / 2; font-size: 13px; }
+  .ru-table td::before { content: attr(data-label); float: left; font-size: 11px; font-weight: 450; color: var(--text-soft); margin-right: 5px; }
+  #relayQuotaSummary .info-section:first-of-type { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
+  #relayQuotaSummary .info-section-title { margin-bottom: 0; }
+}
