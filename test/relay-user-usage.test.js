@@ -172,3 +172,59 @@ test('a delayed stream cannot create a new reset window before the previous quot
     assert.equal(state.seven_day.length, 3);
     assert.equal(state.seven_day.at(-1).end, start + 7 * day);
 });
+
+test('a confirmed billing cutoff replaces the stale month, re-queries both sides and only affects the configured account', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'usage-date-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const { directFile, persist } = require('../src/api/relay-user-usage');
+    const { update, openWindows } = require('../scripts/codex-direct-report');
+    const accountsFile = join(dir, 'accounts.json');
+    const cutoff = Date.parse('2026-12-18T13:30:00+08:00');
+    const now = cutoff + hour;
+    const read = async (id, periods) => {
+        const results = periods.map(p => {
+            const requests = [cutoff - 1, cutoff, cutoff + 1].filter(t => p.start <= t && t < p.end).length;
+            return [{ name: 'Relay', requests, cost: requests * 10, charged: requests * 2, tokens: requests * 3, images: 0, imageRequests: 0 }];
+        });
+        return { ...meta(now, start + 14 * day, 5), subscription_expires_at: '2027-01-18T11:13:24Z', results };
+    };
+    const base = { accountsFile, ids: [107], read, now: () => now };
+    const original = await createUserUsage(base).report(row, 'month');
+    assert.equal(original.period.end, '2026-12-18T11:13:24.000Z');
+    const options = { ...base, monthAnchors: { 107: cutoff }, directIds: [107] };
+    const details = createUserUsage(options);
+    const report = await details.report(row);
+    assert.equal(report.cycle, 'month');
+    assert.equal(report.periods.length, 2);
+    assert.equal(report.period.start, '2026-12-18T05:30:00.000Z');
+    assert.equal(report.period.end, '2027-01-18T05:30:00.000Z');
+    assert.equal(report.period.inferred, false);
+    assert.equal(report.users[0].requests, 2);
+    const closed = await details.report(row, 'month', report.periods[1].id);
+    assert.equal(closed.period.start, '2026-11-18T05:30:00.000Z');
+    assert.equal(closed.period.end, report.period.start);
+    assert.equal(closed.period.closed, true);
+    assert.equal(closed.users[0].requests, 1);
+    const state = JSON.parse(await readFile(accountsFile + '.' + row.key + '.user-usage.json'));
+    assert.equal(state.month[0].final, true);
+    const ledger = {};
+    const windows = openWindows(state, ledger);
+    const monthly = windows.filter(p => p.end === cutoff || p.start === cutoff);
+    assert.equal(monthly.length, 2);
+    const rows = monthly.map(({ start, end, asOf }) =>
+        ({ start, end, asOf, cost: 15, tokens: 120, unpriced: 0, name: 'ignored' }));
+    assert.throws(() => update({}, windows, [{ ...rows[0], end: cutoff + 1 }]));
+    assert.throws(() => update({}, windows, [{ ...rows[0], tokens: -1 }]));
+    update(ledger, windows, rows);
+    assert.equal(openWindows(state, ledger).length, windows.length - 1);
+    assert.doesNotMatch(JSON.stringify(ledger), /ignored/);
+    await persist(directFile(accountsFile, row.key), ledger);
+    const joined = await createUserUsage(options).report(row);
+    assert.equal(joined.other.cost, 15);
+    assert.equal(joined.other.tokens, 120);
+    assert.equal(joined.other.percent, null);
+    assert.deepEqual(joined.users, report.users);
+    assert.equal((await details.report(row, 'month', closed.period.id)).other.tokens, 120);
+    assert.equal((await details.report(row, 'seven_day')).other, null);
+    assert.equal((await createUserUsage({ ...options, directIds: [] }).report(row)).other, null);
+});

@@ -28,7 +28,8 @@
 .ru-caution { color: var(--warn); line-height: 1.6; margin-bottom: 10px; }
 .ru-message { padding: 68px 0; text-align: center; font-size: 13px; }
 .ru-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 16px 0 22px; }
-.ru-metrics button { font-size: 12px; text-align: left; font-variant-numeric: tabular-nums; padding: 12px 16px; border-radius: 10px; color: var(--text-soft); background: var(--glass-soft); border: 1px solid var(--line); }
+.ru-metrics button { display: flex; flex-direction: column; align-items: flex-start; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums; padding: 12px 16px; border-radius: 10px; color: var(--text-soft); background: var(--glass-soft); border: 1px solid var(--line); }
+.ru-metrics button span { color: var(--text-soft); font-size: 11px; margin-top: 4px; overflow-wrap: anywhere; }
 .ru-metrics strong { display: block; margin-top: 5px; color: var(--text); font-size: 21px; font-weight: 650; overflow-wrap: anywhere; }
 .ru-metrics small { font-weight: 500; font-size: 13px; }
 .ru-metrics button:hover { border-color: var(--accent-soft-bd); }
@@ -46,7 +47,12 @@
 .ru-table th:first-child { text-align: left; white-space: normal; overflow-wrap: anywhere; min-width: 85px; max-width: 165px; }
 .ru-table thead th { position: sticky; top: 0; color: var(--text-soft); background: var(--glass-strong); font-size: 11.5px; font-weight: 500; }
 .ru-table tbody tr:hover { background: var(--glass-soft); }
-.ru-table i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; }
+.ru-table i, .ru-legend i { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; }
+.ru-legend { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 3px; margin-top: 6px; font-size: 11.5px; }
+.ru-legend i, .ru-estimate i { border-radius: 2px; width: 12px; height: 10px; background-image: repeating-linear-gradient(135deg,transparent 0 3px,rgba(255,255,255,.5) 3px 5px); }
+.ru-table tr.ru-estimate { background: var(--warn-bg); }
+.ru-table .ru-estimate th { font-weight: 600; }
+.ru-basis { overflow-wrap: anywhere; }
 .ru-table .ru-share, .ru-table .ru-active, .ru-table th[aria-sort] { font-weight: 650; color: var(--accent); }
 .ru-result > p:not(.ru-caution, .ru-message) { font-size: 11.5px; line-height: 1.8; }
 .ru-result b { color: var(--text); font-weight: 600; }
@@ -72,7 +78,7 @@
   .ru-filters select, .ru-filters .rc-seg { width: 100%; }
   #relayUserUsage .ru-filters .rc-seg button { flex: 1; padding: 9px 2px; }
   .ru-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0 16px; }
-  .ru-metrics strong { font-size: clamp(15px, 4vw, 18px); }
+  .ru-metrics strong { font-size: clamp(14px, 4vw, 18px); }
   .ru-chart { height: 175px; }
   .ru-table { max-height: none; }
   .ru-table table, .ru-table tbody { display: block; }
@@ -80,8 +86,16 @@
   .ru-table tr { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 18px; padding: 12px 0; border-top: 1px solid var(--line); }
   .ru-table th, .ru-table td { padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
   .ru-table th:first-child { max-width: none; min-width: 0; font-size: 13px; font-weight: 600; }
+  .ru-table .ru-estimate { padding-inline: 7px; column-gap: 8px; }
+  .ru-table .ru-estimate th:first-child { font-size: 12px; }
   .ru-table .ru-share { grid-area: 1 / 2; font-size: 13px; }
   .ru-table td::before { content: attr(data-label); float: left; font-size: 11px; font-weight: 450; color: var(--text-soft); margin-right: 5px; }
   #relayQuotaSummary .info-section:first-of-type { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
   #relayQuotaSummary .info-section-title { margin-bottom: 0; }
+}
+@media (max-width: 360px) {
+  .ru-metrics button { padding-inline: 7px; font-size: 11px; }
+  .ru-metrics [data-metric="tokens"] strong { font-size: 13px; }
+  .ru-table tr { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); column-gap: 8px; }
+  .ru-table td[data-label="Token"] { font-size: 11px; }
 }

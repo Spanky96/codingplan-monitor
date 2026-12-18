@@ -76,7 +76,7 @@ async function persist(file, state) {
     } finally { await fs.rm(temp, { force: true }); }
 }
 
-function createUserUsage({ accountsFile, ids, read, probe, now = Date.now }) {
+function createUserUsage({ accountsFile, ids, read, probe, monthAnchors = {}, directIds = [], now = Date.now }) {
     const pending = new Map();
     const lastProbe = new Map();
     function eligible(row) {
@@ -86,9 +86,10 @@ function createUserUsage({ accountsFile, ids, read, probe, now = Date.now }) {
     async function collect(row) {
         const file = accountsFile + '.' + row.key + '.user-usage.json';
         const state = await readFile(file);
-        if (now() < state.refreshAt) return state;
+        const monthAnchor = monthAnchors[row.id] ?? null;
+        if (now() < state.refreshAt && (state.monthAnchor ?? null) === monthAnchor) return state;
         const meta = await read(row.id, []);
-        observePeriods(state, meta, hasUnlimitedFiveHour(row));
+        observePeriods(state, meta, hasUnlimitedFiveHour(row), monthAnchor);
         state.observedAt = Date.parse(meta.observed_at) || null;
         const periods = CYCLES.flatMap(cycle => state[cycle].filter(p => !p.final));
         let time = Date.parse(meta.generated_at);
@@ -128,7 +129,12 @@ function createUserUsage({ accountsFile, ids, read, probe, now = Date.now }) {
 
     async function report(row, cycle, id, masked) {
         const state = await sync(row);
-        return periodReport(state, cycle, id, now(), masked);
+        const result = periodReport(state, cycle, id, now(), masked);
+        if (result && directIds.includes(row.id)) {
+            const direct = await readFile(directFile(accountsFile, row.key));
+            applyDirectUsage(result, direct);
+        }
+        return result;
     }
 
     async function sample(row) {
@@ -163,4 +169,26 @@ function inScope(reading) {
     return !!reading && (!reading.reason || reading.reason === 'no_usage');
 }
 
-module.exports = { createUserUsage, isLan, inScope, reader, CYCLES };
+function directFile(accountsFile, key) {
+    return accountsFile + '.' + key + '.direct.user-usage.json';
+}
+
+// Keep imported period totals separate from relay settlements. A delayed Mac
+// can catch up after a cutoff without modifying the frozen relay figures.
+function applyDirectUsage(report, direct) {
+    const start = Date.parse(report.period.start), end = Date.parse(report.period.end);
+    const item = direct[start + '/' + end];
+    if (!item || !Number.isSafeInteger(item.tokens) || item.tokens <= 0 ||
+        !Number.isFinite(item.cost) || item.cost < 0 || !(item.asOf > start && item.asOf <= end)) return;
+    const clock = new Date(item.asOf).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai',
+        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    // Idle-quota increases can be caused by these same calls, so never add them.
+    report.other = {
+        cost: item.cost || null, tokens: item.tokens, percent: null,
+        note: '按本机 Codex 直连记录和模型标准单价折算，未覆盖其他设备。'
+            + (item.asOf < end ? '站外统计截至 ' + clock + '（北京时间）。' : '')
+            + (item.unpriced ? '部分模型仅计入 Token。' : '')
+    };
+}
+
+module.exports = { createUserUsage, isLan, inScope, reader, CYCLES, directFile, persist, readFile };

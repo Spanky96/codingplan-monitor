@@ -29,3 +29,6 @@ scheduler-state.json.tmp
 /evidence/
 /zcode-reset-state.json
 /zcode-reset-state.json.*.tmp
+
+!/test/codex_direct_usage_test.py
+__pycache__/

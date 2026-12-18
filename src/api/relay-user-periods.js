@@ -16,7 +16,7 @@ function monthOffset(anchor, offset) {
     return d.getTime();
 }
 
-function observeMonth(list, expiry, now, created) {
+function observeMonth(list, expiry, now, created, confirmed) {
     if (!Number.isFinite(expiry)) return;
     const a = new Date(expiry), b = new Date(now);
     let n = (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + b.getUTCMonth() - a.getUTCMonth();
@@ -38,7 +38,7 @@ function observeMonth(list, expiry, now, created) {
         let start = monthOffset(expiry, i - 1);
         if (last && Math.abs(start - last.end) <= DAY) start = last.end;
         if (last) start = Math.max(start, last.end);
-        pending.unshift({ start, end, inferred: i > 0 });
+        pending.unshift({ start, end, inferred: !confirmed && i > 0 });
         if (start <= created || (last && start <= last.end)) break;
     }
     list.push(...pending);
@@ -76,7 +76,7 @@ function observeReset(list, cycle, reading, observed, created, now) {
     list.push({ start, end });
 }
 
-function observePeriods(state, meta, unlimited) {
+function observePeriods(state, meta, unlimited, monthAnchor) {
     const now = Date.parse(meta.generated_at), created = Date.parse(meta.created_at);
     if (!Number.isFinite(now) || !Number.isFinite(created) || created > now) throw new Error('Invalid relay clock');
     state.created = created;
@@ -85,7 +85,14 @@ function observePeriods(state, meta, unlimited) {
         if (cycle === 'five_hour' && unlimited) continue;
         observeReset(state[cycle], cycle, meta[cycle], Date.parse(meta.observed_at), created, now);
     }
-    observeMonth(state.month, Date.parse(meta.subscription_expires_at), now, created);
+    const confirmed = Number.isFinite(monthAnchor);
+    if ((state.monthAnchor ?? null) !== (monthAnchor ?? null)) {
+        // Recompute an open month once when its configured anchor changes.
+        // Never reuse a subtotal calculated under the old time boundaries.
+        state.month = state.month.filter(p => p.final);
+        state.monthAnchor = monthAnchor ?? null;
+    }
+    observeMonth(state.month, confirmed ? monthAnchor : Date.parse(meta.subscription_expires_at), now, created, confirmed);
 }
 
 // Only attribute a positive jump when the relay request count did not change.
@@ -132,7 +139,7 @@ function describe(p, now) {
 
 function periodReport(state, cycle, id, now, masked) {
     const cycles = CYCLES.filter(key => state[key]?.length);
-    const selected = cycle || cycles[0];
+    const selected = cycle || (state.monthAnchor && state.month.length ? 'month' : cycles[0]);
     const rows = state[selected];
     const p = id ? rows?.find(period => String(period.start) === id) : rows?.at(-1);
     if (!p?.users) return null;

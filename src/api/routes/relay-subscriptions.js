@@ -271,6 +271,7 @@ module.exports = function registerRelaySubscriptions(app) {
     if (config.relayUserUsageIds.length && config.relaySnapshotToken) {
         details = createUserUsage({
             accountsFile: config.accountsFile, ids: config.relayUserUsageIds,
+            monthAnchors: config.relayMonthAnchors, directIds: config.relayDirectUsageIds,
             probe: config.relayUserUsageIdleProbe ? client.refreshIdleQuota : null,
             read: reader(config.sub2apiBaseUrl, config.relaySnapshotToken)
         });

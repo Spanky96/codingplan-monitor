@@ -62,7 +62,7 @@ function setup() {
     return { ui, calls, el, charts, click, result: () => el('.ru-result').innerHTML };
 }
 
-test('per-user chart, ranking and share use only the selected station metric, with image calls distinct from output count', async () => {
+test('price charts and user shares include the outside estimate without adding users, charges, Tokens or image calls', async () => {
     const { ui, calls, charts, el, click, result } = setup();
     ui.openRelaySubscriptionDetail('r');
     assert.equal(calls[0].path, '/r/user-usage');
@@ -71,20 +71,30 @@ test('per-user chart, ranking and share use only the selected station metric, wi
     assert.match(el('.ru-info').textContent, /站内 2 人 · 16 次请求 · 截至 2026\/12\/18 13:30/);
     assert.doesNotMatch(el('.rc-seg').innerHTML, /five_hour/);
     assert.match(el('select').innerHTML, /进行中.*已截止/);
-    assert.match(result(), /\$4\.00.*&lt;Alice&gt;.*75\.0%.*Bob.*25\.0%.*站外估算.*\$10\.00/s);
+    assert.match(result(), /≈\$14\.00.*站内 \$4\.00.*<tr class="ru-estimate">.*其他（站外估算）.*≈\$10\.00.*71\.4%.*&lt;Alice&gt;.*21\.4%.*Bob.*7\.1%/s);
+    assert.match(result(), /约占本期额度 5%/);
     assert.doesNotMatch(result(), /<Alice>/);
     const chart = charts[0].config;
     assert.equal(chart.series[0].type, 'pie');
-    assert.match(chart.tooltip.formatter({ dataIndex: 0 }), /&lt;Alice&gt;.*75\.0%/);
+    assert.equal(chart.title.text, '≈$14.00');
+    assert.match(chart.title.subtext, /站外约占 71\.4%/);
+    assert.equal(chart.series[0].data[0].name, '其他（站外估算）');
+    assert.equal(chart.series[0].data[0].value, 10);
+    assert.match(chart.tooltip.formatter({ dataIndex: 0 }), /其他（站外估算）.*≈\$10\.00.*71\.4%/);
+    assert.match(chart.tooltip.formatter({ dataIndex: 1 }), /&lt;Alice&gt;.*21\.4%/);
     click({ chart: 'bar' });
+    assert.deepEqual(Array.from(charts.at(-1).config.series[0].data, d => d.value), [10, 3, 1]);
     click({ metric: 'tokens' });
     assert.equal(charts.at(-1).config.series[0].type, 'bar');
+    assert.deepEqual(Array.from(charts.at(-1).config.series[0].data, d => d.value), [400, 100]);
     assert.match(result(), /Bob.*400.*80\.0%.*&lt;Alice&gt;.*100.*20\.0%/s);
     click({ metric: 'charged' });
+    assert.deepEqual(Array.from(charts.at(-1).config.series[0].data, d => d.value), [1, 0.6]);
     assert.match(result(), /Bob.*62\.5%.*&lt;Alice&gt;.*37\.5%/s);
     click({ metric: 'imageRequests' });
     assert.match(result(), /Bob.*3 次 \/ 4 张.*60\.0%.*&lt;Alice&gt;.*2 次 \/ 5 张.*40\.0%/s);
-    assert.equal(charts.at(-1).config.series[0].data[0].value, 3);
+    assert.deepEqual(Array.from(charts.at(-1).config.series[0].data, d => d.value), [3, 2]);
+    assert.match(result(), /<tr class="ru-estimate">.*实际扣费">—<.*生图"[^>]*>—<.*生图占比">—</s);
     assert.equal(calls.length, 1);
 });
 
@@ -138,7 +148,7 @@ test('guest gating, privacy, close and permission revocation also apply to pendi
     ui.syncRelaySubscriptionDetail();
     assert.match(result(), /用户1.*用户2/);
     assert.doesNotMatch(result(), /Alice|Bob/);
-    assert.equal(charts.at(-1).config.series[0].data[0].name, '用户1');
+    assert.deepEqual(Array.from(charts.at(-1).config.series[0].data, d => d.name), ['其他（站外估算）', '用户1', '用户2']);
     click({ reload: '' });
     item.hasUserUsage = false;
     ui.syncRelaySubscriptionDetail();
@@ -153,6 +163,40 @@ test('guest gating, privacy, close and permission revocation also apply to pendi
     await turn();
     assert.equal(ui.relayDetailKey, null);
     assert.ok(charts.every(chart => chart.closed));
+});
+
+test('a subscription-month estimate supports optional Tokens, a null quota and a safely escaped basis', async () => {
+    const { ui, calls, charts, el, click, result } = setup();
+    ui.openRelaySubscriptionDetail('r');
+    const month = { id: '30', start: '2026-12-18T05:30:00Z', end: '2027-01-18T05:30:00Z', closed: false };
+    calls[0].respond({ ...data, period: month, periods: [month], cycle: 'month',
+        other: { cost: 6, tokens: 1500, percent: null, note: '<b>按模型历史用量推算</b>' } });
+    await turn();
+    assert.match(el('select').innerHTML, /2026\/12\/18 13:30 – 2027\/01\/18 13:30/);
+    assert.match(result(), /≈\$10\.00.*站内 \$4\.00.*≈2,000.*站内 500.*&lt;b&gt;按模型历史用量推算&lt;\/b&gt;/s);
+    assert.doesNotMatch(result(), /<b>按模型|NaN|null|单周额度|本期额度|暂无法估算/);
+    assert.equal(charts[0].config.title.subtext, '站外约占 60.0%');
+    click({ metric: 'tokens' });
+    assert.equal(charts.at(-1).config.title.subtext, '站外约占 75.0%');
+    assert.match(result(), /<tr class="ru-estimate">.*≈1,500.*75\.0%.*Bob.*20\.0%.*&lt;Alice&gt;.*5\.0%/s);
+    assert.deepEqual(Array.from(charts.at(-1).config.series[0].data, d => d.value), [1500, 400, 100]);
+    click({ metric: 'charged' });
+    assert.equal(charts.at(-1).config.title.text, '$1.60');
+    assert.equal(charts.at(-1).config.title.subtext, '站内实际扣费');
+});
+
+test('an outside-only estimate still draws a pie and does not invent an extra station user', async () => {
+    const { ui, calls, charts, click, result, el } = setup();
+    ui.openRelaySubscriptionDetail('r');
+    calls[0].respond({ ...data, users: [], other: { cost: 120, percent: null } });
+    await turn();
+    assert.match(el('.ru-info').textContent, /站内 0 人 · 0 次请求/);
+    assert.equal(charts[0].config.title.subtext, '站外约占 100.0%');
+    assert.match(result(), /≈\$120\.00.*站内 \$0\.00.*其他（站外估算）.*100\.0%/s);
+    click({ metric: 'tokens' });
+    assert.equal(charts.length, 1);
+    assert.ok(charts[0].closed);
+    assert.doesNotMatch(result(), /NaN|Infinity/);
 });
 
 test('zero metrics and empty periods never imply a measured zero for outside usage', async () => {

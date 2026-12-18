@@ -41,6 +41,12 @@ const config = {
   relayUserUsageIds: (process.env.SUB2API_USER_USAGE_IDS || '').split(',').map(s => s.trim())
     .filter(s => /^[1-9]\d*$/.test(s)).map(Number).filter(Number.isSafeInteger),
   relayUserUsageIdleProbe: process.env.SUB2API_USER_USAGE_IDLE_PROBE === '1',
+  // Each entry specifies one confirmed subscription renewal instant, including timezone.
+  relayMonthAnchors: Object.fromEntries((process.env.SUB2API_MONTH_ANCHORS || '').split(',')
+    .map(s => s.trim().match(/^([1-9]\d*)=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|[+-]\d\d:\d\d))$/))
+    .filter(m => m && Number.isFinite(Date.parse(m[2]))).map(m => [m[1], Date.parse(m[2])])),
+  relayDirectUsageIds: (process.env.SUB2API_DIRECT_USAGE_IDS || '').split(',').map(s => s.trim())
+    .filter(s => /^[1-9]\d*$/.test(s)).map(Number).filter(Number.isSafeInteger),
   relaySubscriptionTelemetryOptIn: process.env.SUB2API_ACCOUNTS_TELEMETRY === '1',
   sub2apiAccountsSnapshotToken: (process.env.SUB2API_ACCOUNTS_SNAPSHOT_TOKEN || '').trim(),
   // 上面地址是否已配置(派生只读标记,供路由 gating 与 /api/features 使用)
