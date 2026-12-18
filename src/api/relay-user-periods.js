@@ -87,9 +87,18 @@ function observePeriods(state, meta, unlimited, monthAnchor) {
     }
     const confirmed = Number.isFinite(monthAnchor);
     if ((state.monthAnchor ?? null) !== (monthAnchor ?? null)) {
-        // Recompute an open month once when its configured anchor changes.
-        // Never reuse a subtotal calculated under the old time boundaries.
+        // Correcting the time of the latest confirmed cutoff also moves
+        // the end of the preceding month. Re-query both sides independently.
+        // Unrelated sealed months and automatic renewals remain untouched.
         state.month = state.month.filter(p => p.final);
+        const old = state.month.at(-1);
+        if (confirmed && old && old.end === state.monthAnchor && old.start < monthAnchor &&
+            monthAnchor <= now && monthOffset(monthAnchor, 1) > now && Math.abs(old.end - monthAnchor) < DAY) {
+            state.month[state.month.length - 1] = {
+                start: old.start, end: monthAnchor, directChargeRate: old.directChargeRate,
+                monthlyFee: old.monthlyFee
+            };
+        }
         state.monthAnchor = monthAnchor ?? null;
     }
     observeMonth(state.month, confirmed ? monthAnchor : Date.parse(meta.subscription_expires_at), now, created, confirmed);
@@ -102,12 +111,14 @@ function observeOther(state, cycle, meta) {
     const reading = meta[cycle], at = Date.parse(meta.observed_at);
     const pct = reading?.used_percent;
     if (!p || p.final || !p.users || !(p.start <= at && at < p.end) || !Number.isFinite(pct) ||
-        pct < 0 || pct > 100 || !(Math.abs(Date.parse(reading.resets_at) - p.end) < 60000)) return;
+        pct < 0 || pct > 100 || !(Math.abs(Date.parse(reading.resets_at) - p.end) < 5 * 60000)) return;
     const requests = p.users.reduce((sum, u) => sum + u.requests, 0);
     const cost = p.users.reduce((sum, u) => sum + u.cost, 0);
     const base = p.sample;
     if (base && at <= base.at) return;
     p.sample = { at, pct, requests, cost };
+    // Keep the last observed balance even after the working sample is discarded.
+    p.quotaUsed = pct;
     if (!base || pct < base.pct || requests < base.requests || cost < base.cost) return;
     const delta = pct - base.pct;
     if (requests === base.requests && delta >= 2 && base.at < at) {
@@ -146,6 +157,9 @@ function periodReport(state, cycle, id, now, masked) {
     return {
         cycle: selected, cycles, periods: rows.map(row => describe(row, now)).reverse(),
         period: describe(p, now), asOf: iso(p.asOf), partial: p.start < state.created || !!p.inferred,
+        quotaUsed: selected === 'month' ? null : p.quotaUsed ?? p.sample?.pct ?? null,
+        monthlyFee: selected === 'month' ? p.monthlyFee ?? null : null,
+        directChargeRate: p.directChargeRate ?? null,
         users: p.users.map((user, i) => masked ? { ...user, name: '用户' + (i + 1) } : user),
         other: p.final ? p.other : estimate(state, selected, p)
     };

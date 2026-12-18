@@ -96,4 +96,6 @@
 
 返回 `cycles`、`periods`、所选 `cycle` 和 `period`、截止时间 `asOf`、记录不完整标记 `partial`、用户汇总 `users` 和可空的站外估算 `other`。日期用 ISO 8601，`closed` 表示已截止，`inferred` 表示边界由历史推算。用户名以外不返回用户 ID、邮箱、密钥或请求明细。统计口径与配置见[中转站集成](relay-integration.md#openai-订阅的用户用量)。
 
-有本机直连汇总时，`other` 返回按标价估算的 `cost`、`tokens`、可空的 `percent` 和说明 `note`。额度百分点与站外标价占比是不同口径。界面使用站外标价除以站内外合计标价计算站外占比。Token 占比同理。
+站内取 `users[].charged` 实扣，站外取 `other.charged` 折算额，按两者合计计算各人占比。折算倍率 `directChargeRate` 仅用于站外普通调用。`other` 另含可用的本机直连 `tokens` 或观测到的额度增量 `percent`、说明 `note`。缺少折算依据时站外金额为 null。原始 `cost` 只用于换算和兼容。
+
+重置期返回官方最后观测到的已用额度 `quotaUsed`（0 至 100），订阅月返回配置的整月费用 `monthlyFee`（美元）。无数据或不适用时均为 null。界面用扣费占比分摊这两项。

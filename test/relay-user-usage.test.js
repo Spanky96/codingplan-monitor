@@ -119,6 +119,9 @@ test('history is frozen after a grace period, survives restart, and a reset uses
     assert.deepEqual(a, b);
     assert.equal(calls, 2);
     assert.equal(a.period.closed, false);
+    assert.equal(a.quotaUsed, 50);
+    assert.equal(a.monthlyFee, null);
+    assert.equal((await first.report(row, 'seven_day', a.periods[1].id)).quotaUsed, null);
     now = boundary + 1000;
     const atReset = await first.report(row);
     assert.equal(atReset.users[0].requests, 1);
@@ -128,6 +131,7 @@ test('history is frozen after a grace period, survives restart, and a reset uses
     const closed = await first.report(row, 'seven_day', a.period.id);
     assert.equal(closed.period.closed, true);
     assert.equal(closed.asOf, iso(boundary));
+    assert.equal(closed.quotaUsed, 50);
     assert.deepEqual(closed.users, [{ name: 'Alice', cost: 2, charged: 0.4, tokens: 210, images: 3, imageRequests: 1, requests: 2 }]);
     logs.length = 0;
     now += 120000;
@@ -168,9 +172,12 @@ test('a delayed stream cannot create a new reset window before the previous quot
     observePeriods(state, first, false);
     state.seven_day.at(-1).users = [];
     observeOther(state, 'seven_day', first);
-    observePeriods(state, meta(start + 2 * hour, start + 7 * day + 180000, 51), false);
+    const jitter = meta(start + 2 * hour, start + 7 * day + 180000, 51);
+    observePeriods(state, jitter, false);
+    observeOther(state, 'seven_day', jitter);
     assert.equal(state.seven_day.length, 3);
     assert.equal(state.seven_day.at(-1).end, start + 7 * day);
+    assert.equal(state.seven_day.at(-1).quotaUsed, 51);
 });
 
 test('a confirmed billing cutoff replaces the stale month, re-queries both sides and only affects the configured account', async t => {
@@ -191,7 +198,8 @@ test('a confirmed billing cutoff replaces the stale month, re-queries both sides
     const base = { accountsFile, ids: [107], read, now: () => now };
     const original = await createUserUsage(base).report(row, 'month');
     assert.equal(original.period.end, '2026-12-18T11:13:24.000Z');
-    const options = { ...base, monthAnchors: { 107: cutoff }, directIds: [107] };
+    const options = { ...base, monthAnchors: { 107: cutoff }, directIds: [107],
+        directChargeRates: { 107: 0.2 }, monthlyFees: { 107: 200 } };
     const details = createUserUsage(options);
     const report = await details.report(row);
     assert.equal(report.cycle, 'month');
@@ -221,10 +229,43 @@ test('a confirmed billing cutoff replaces the stale month, re-queries both sides
     await persist(directFile(accountsFile, row.key), ledger);
     const joined = await createUserUsage(options).report(row);
     assert.equal(joined.other.cost, 15);
+    assert.equal(joined.other.charged, 3);
+    assert.equal(joined.monthlyFee, 200);
+    assert.equal(joined.quotaUsed, null);
+    assert.equal(joined.users[0].charged, 4);
+    assert.match(joined.other.note, /×0.2/);
     assert.equal(joined.other.tokens, 120);
     assert.equal(joined.other.percent, null);
     assert.deepEqual(joined.users, report.users);
     assert.equal((await details.report(row, 'month', closed.period.id)).other.tokens, 120);
     assert.equal((await details.report(row, 'seven_day')).other, null);
     assert.equal((await createUserUsage({ ...options, directIds: [] }).report(row)).other, null);
+    const updated = createUserUsage({ ...options, directChargeRates: { 107: 0.5 }, monthlyFees: { 107: 150 } });
+    assert.equal((await updated.report(row)).other.charged, 7.5);
+    assert.equal((await updated.report(row)).monthlyFee, 150);
+    const history = await updated.report(row, 'month', closed.period.id);
+    assert.equal(history.other.charged, 3);
+    assert.equal(history.monthlyFee, 200);
+
+    // The original 13:30 month has been settled on both sides. Moving the
+    // cutoff to 13:00 must also invalidate direct totals from the old ranges.
+    const corrected = createUserUsage({ ...options, monthAnchors: { 107: cutoff - hour / 2 } });
+    const current = await corrected.report(row);
+    const previous = await corrected.report(row, 'month', closed.period.id);
+    assert.equal(previous.period.start, closed.period.start);
+    assert.equal(previous.period.end, '2026-12-18T05:00:00.000Z');
+    assert.equal(current.period.start, previous.period.end);
+    assert.equal(current.period.end, '2027-01-18T05:00:00.000Z');
+    assert.equal(previous.users[0].requests, 0);
+    assert.equal(current.users[0].requests, 3);
+    assert.equal(previous.other, null);
+    assert.equal(current.other, null);
+    const recalculated = JSON.parse(await readFile(accountsFile + '.' + row.key + '.user-usage.json'));
+    const fresh = openWindows(recalculated, ledger).filter(p => p.end === cutoff - hour / 2 || p.start === cutoff - hour / 2);
+    assert.equal(fresh.length, 2);
+    update(ledger, fresh, fresh.map(({ start, end, asOf }, i) =>
+        ({ start, end, asOf, cost: [10, 20][i], tokens: [80, 160][i], unpriced: 0 })));
+    await persist(directFile(accountsFile, row.key), ledger);
+    assert.equal((await corrected.report(row, 'month', closed.period.id)).other.charged, 2);
+    assert.equal((await corrected.report(row)).other.charged, 4);
 });

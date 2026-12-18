@@ -57,7 +57,7 @@ function normalizeUsers(rows) {
         const count = (names.get(label) || 0) + 1;
         names.set(label, count);
         return { name: count === 1 ? label : label + ' (' + count + ')', cost, charged, tokens, images, imageRequests, requests };
-    }).sort((a, b) => b.cost - a.cost);
+    }).sort((a, b) => b.charged - a.charged);
 }
 
 async function readFile(file) {
@@ -76,7 +76,8 @@ async function persist(file, state) {
     } finally { await fs.rm(temp, { force: true }); }
 }
 
-function createUserUsage({ accountsFile, ids, read, probe, monthAnchors = {}, directIds = [], now = Date.now }) {
+function createUserUsage({ accountsFile, ids, read, probe, monthAnchors = {}, directIds = [],
+    directChargeRates = {}, monthlyFees = {}, now = Date.now }) {
     const pending = new Map();
     const lastProbe = new Map();
     function eligible(row) {
@@ -87,7 +88,9 @@ function createUserUsage({ accountsFile, ids, read, probe, monthAnchors = {}, di
         const file = accountsFile + '.' + row.key + '.user-usage.json';
         const state = await readFile(file);
         const monthAnchor = monthAnchors[row.id] ?? null;
-        if (now() < state.refreshAt && (state.monthAnchor ?? null) === monthAnchor) return state;
+        const rate = directChargeRates[row.id] ?? null, fee = monthlyFees[row.id] ?? null;
+        if (now() < state.refreshAt && (state.monthAnchor ?? null) === monthAnchor &&
+            state.directChargeRate === rate && state.monthlyFee === fee) return state;
         const meta = await read(row.id, []);
         observePeriods(state, meta, hasUnlimitedFiveHour(row), monthAnchor);
         state.observedAt = Date.parse(meta.observed_at) || null;
@@ -103,10 +106,17 @@ function createUserUsage({ accountsFile, ids, read, probe, monthAnchors = {}, di
             });
         }
         for (const key of ['seven_day', 'five_hour']) observeOther(state, key, meta);
+        state.directChargeRate = rate;
+        state.monthlyFee = fee;
         for (const cycle of CYCLES) {
             for (const p of state[cycle]) {
+                // Adopt the first configured rate for past imports, then keep
+                // historical allocations stable across later tariff changes.
+                if (!p.final || p.directChargeRate == null) p.directChargeRate = rate;
+                if (cycle === 'month' && (!p.final || p.monthlyFee == null)) p.monthlyFee = fee;
                 if (p.final || p.end + SETTLE_DELAY > time) continue;
                 p.other = estimate(state, cycle, p);
+                if (p.sample) p.quotaUsed = p.sample.pct;
                 p.final = true;
                 delete p.sample;
             }
@@ -134,6 +144,7 @@ function createUserUsage({ accountsFile, ids, read, probe, monthAnchors = {}, di
             const direct = await readFile(directFile(accountsFile, row.key));
             applyDirectUsage(result, direct);
         }
+        if (result?.other) result.other = outsideCharge(result.other, result.directChargeRate);
         return result;
     }
 
@@ -173,6 +184,14 @@ function directFile(accountsFile, key) {
     return accountsFile + '.' + key + '.direct.user-usage.json';
 }
 
+function outsideCharge(other, rate) {
+    const charged = other.cost > 0 && rate > 0 ? other.cost * rate : null;
+    const source = other.note || ('无新增站内请求时观测到额度增加 ' + other.percent + ' 个百分点。');
+    const method = charged != null ? '按普通调用倍率 ×' + rate + ' 折算，未实际扣款。'
+        : '缺少金额折算依据，未计入扣费占比。';
+    return { ...other, charged, note: source + method };
+}
+
 // Keep imported period totals separate from relay settlements. A delayed Mac
 // can catch up after a cutoff without modifying the frozen relay figures.
 function applyDirectUsage(report, direct) {
@@ -185,7 +204,7 @@ function applyDirectUsage(report, direct) {
     // Idle-quota increases can be caused by these same calls, so never add them.
     report.other = {
         cost: item.cost || null, tokens: item.tokens, percent: null,
-        note: '按本机 Codex 直连记录和模型标准单价折算，未覆盖其他设备。'
+        note: '仅统计本机 Codex 直连记录，未覆盖其他设备。'
             + (item.asOf < end ? '站外统计截至 ' + clock + '（北京时间）。' : '')
             + (item.unpriced ? '部分模型仅计入 Token。' : '')
     };

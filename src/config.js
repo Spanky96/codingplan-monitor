@@ -11,6 +11,11 @@ const allowRelayLoopback = process.env.NODE_ENV === 'test';
 const sub2apiAccountsUrl = relayAccountBaseUrl((process.env.SUB2API_ACCOUNTS_BASE_URL || '').trim() || sub2apiBaseUrl,
   { allowLoopback: allowRelayLoopback });
 
+function positiveAccountValues(input) {
+  return Object.fromEntries((input || '').split(',').map(s => s.trim().match(/^([1-9]\d*)=(\d+(?:\.\d+)?)$/))
+    .filter(m => m && Number.isFinite(+m[2]) && +m[2] > 0).map(m => [m[1], +m[2]]));
+}
+
 const config = {
   // 服务监听端口
   port: parseInt(process.env.PORT, 10) || 4000,
@@ -47,6 +52,8 @@ const config = {
     .filter(m => m && Number.isFinite(Date.parse(m[2]))).map(m => [m[1], Date.parse(m[2])])),
   relayDirectUsageIds: (process.env.SUB2API_DIRECT_USAGE_IDS || '').split(',').map(s => s.trim())
     .filter(s => /^[1-9]\d*$/.test(s)).map(Number).filter(Number.isSafeInteger),
+  relayDirectChargeRates: positiveAccountValues(process.env.SUB2API_DIRECT_CHARGE_RATES),
+  relayMonthlyFees: positiveAccountValues(process.env.SUB2API_MONTHLY_FEES),
   relaySubscriptionTelemetryOptIn: process.env.SUB2API_ACCOUNTS_TELEMETRY === '1',
   sub2apiAccountsSnapshotToken: (process.env.SUB2API_ACCOUNTS_SNAPSHOT_TOKEN || '').trim(),
   // 上面地址是否已配置(派生只读标记,供路由 gating 与 /api/features 使用)
