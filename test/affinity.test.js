@@ -79,6 +79,13 @@ test('high users claim clean accounts exclusively; lows cluster beside them', ()
     assert.ok(plan.bindings['192.168.0.11'][0].startsWith('glm'), '绑定值为账号名前缀');
 });
 
+test('calm accounts only receive visitors after clean cohorts are full', () => {
+    const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
+    const firstLowOnCalm = plan.details.some(d => d.account === 'glm9-张军2' && d.role === 'low')
+        && plan.details.filter(d => d.account === 'glm4-徐松健' || d.account === 'glm6-冯磊').length < 5;
+    assert.ok(!firstLowOnCalm, '干净账号编组未满时,冷静账号不应承接任何访客');
+});
+
 test('non-company and barely-active visitors stay on the shared pool', () => {
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
     const unassignedIPs = plan.unassigned.map(u => u.ip);

@@ -163,7 +163,14 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now() }) 
     // 3. 低用量访客:凑进负载/容量最低、编组未满的账号
     lowPool.forEach(function(visitor) {
         var open = targets.filter(function(t) { return cohort[t.name] < maxCohort; })
-            .sort(function(a, b) { return (load[a.name] / a.capacity) - (load[b.name] / b.capacity) || (a.name < b.name ? -1 : 1); });
+            // 档位优先(干净 > 观测 > 冷静),再按负载/容量比:冷静账号编组满员前
+            // 不承接新访客,给官方「恢复正常使用」计时留出干净的行为窗口
+            .sort(function(a, b) {
+                var rank = { clean: 0, watch: 1, calm: 2 };
+                return rank[a.tier] - rank[b.tier]
+                    || (load[a.name] / a.capacity) - (load[b.name] / b.capacity)
+                    || (a.name < b.name ? -1 : 1);
+            });
         if (!open.length) return;
         var target = open[0];
         assigned[visitor.ip] = { account: target.name, role: 'low' };
