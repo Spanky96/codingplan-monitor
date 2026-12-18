@@ -9,6 +9,7 @@ const { CYCLES, observePeriods, observeOther, estimate, periodReport } = require
 
 const POLL_MS = 60000;
 const SETTLE_DELAY = 90000;
+const IDLE_MS = 15 * POLL_MS;
 const iso = time => new Date(time).toISOString();
 const localIp = ip => isIP(ip) && isPrivateIp(ip);
 
@@ -75,8 +76,9 @@ async function persist(file, state) {
     } finally { await fs.rm(temp, { force: true }); }
 }
 
-function createUserUsage({ accountsFile, ids, read, now = Date.now }) {
+function createUserUsage({ accountsFile, ids, read, probe, now = Date.now }) {
     const pending = new Map();
+    const lastProbe = new Map();
     function eligible(row) {
         return row?.platform === 'openai' && row.type === 'oauth' && ids.includes(row.id) && isSubscriptionKey(row.key);
     }
@@ -87,6 +89,7 @@ function createUserUsage({ accountsFile, ids, read, now = Date.now }) {
         if (now() < state.refreshAt) return state;
         const meta = await read(row.id, []);
         observePeriods(state, meta, hasUnlimitedFiveHour(row));
+        state.observedAt = Date.parse(meta.observed_at) || null;
         const periods = CYCLES.flatMap(cycle => state[cycle].filter(p => !p.final));
         let time = Date.parse(meta.generated_at);
         for (let offset = 0; offset < periods.length; offset += 32) {
@@ -128,6 +131,16 @@ function createUserUsage({ accountsFile, ids, read, now = Date.now }) {
         return periodReport(state, cycle, id, now(), masked);
     }
 
+    async function sample(row) {
+        const state = await sync(row);
+        if (!probe || !state.observedAt || now() - Math.max(state.observedAt, lastProbe.get(row.id) || 0) < IDLE_MS) return;
+        lastProbe.set(row.id, now());
+        // Sub2API persists the new reading asynchronously. Consume it at the
+        // next tick, keeping quota polling out of the browser request path.
+        try { await probe(row.id); }
+        catch { console.warn('OpenAI 订阅空闲额度补查失败', row.id); }
+    }
+
     function start(store, usage) {
         async function tick() {
             try {
@@ -135,7 +148,7 @@ function createUserUsage({ accountsFile, ids, read, now = Date.now }) {
                 const readings = await usage.get(rows);
                 for (const row of rows) {
                     if (!inScope(readings.get(row.key))) continue;
-                    try { await sync(row); }
+                    try { await sample(row); }
                     catch { console.warn('OpenAI 订阅用量采集失败，将自动重试', row.id); }
                 }
             } catch { console.warn('暂时无法读取 OpenAI 订阅关联'); }
@@ -143,7 +156,7 @@ function createUserUsage({ accountsFile, ids, read, now = Date.now }) {
         }
         tick();
     }
-    return { eligible, report, start };
+    return { eligible, report, sample, start };
 }
 
 function inScope(reading) {

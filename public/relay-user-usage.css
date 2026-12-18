@@ -40,7 +40,7 @@
 #relayUserUsage .ru-chart-head button { padding: 5px 10px; }
 .ru-chart-scroll { overflow-x: auto; scrollbar-width: thin; }
 .ru-chart { height: 216px; width: 100%; display: grid; place-items: center; }
-.ru-table { overflow: auto; scrollbar-width: thin; max-height: 350px; }
+.ru-table { overflow: auto; scrollbar-width: thin; max-height: 460px; }
 .ru-table table { width: 100%; border-spacing: 0; color: var(--text); font-size: 12px; }
 .ru-table td, .ru-table th { text-align: right; font-weight: 450; padding: 10px 7px; white-space: nowrap; border-bottom: 1px solid var(--line); }
 .ru-table th:first-child { text-align: left; white-space: normal; overflow-wrap: anywhere; min-width: 85px; max-width: 165px; }

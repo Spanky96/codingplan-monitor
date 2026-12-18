@@ -67,6 +67,13 @@ function createRelaySubscriptionClient(baseUrl, apiKey, { allowLoopback = false 
             const { metadata, data } = await accountRecord(id, signal);
             return { ...metadata, priority: data.priority, concurrency: data.concurrency, schedulable: data.schedulable };
         },
+        // Only the opted-in background collector can request a quota-only
+        // refresh. Interactive refreshes continue to use the passive batch.
+        async refreshIdleQuota(id) {
+            const data = await request(ACCOUNTS_PATH + '/usage/batch', { account_ids: [id], force: true });
+            const result = data.usage?.[id];
+            if (data.errors?.[id] || !result || result.error_code || result.error) throw requestFailed();
+        },
         async usage(ids, signal) {
             const result = await request(ACCOUNTS_PATH + '/usage/batch', { account_ids: ids, force: false }, signal);
             if (!result.usage || typeof result.usage !== 'object' || Array.isArray(result.usage)

@@ -40,6 +40,7 @@ const config = {
   // 允许在内网详情页查看按用户分项的已导入 OpenAI 订阅 ID。默认关闭。
   relayUserUsageIds: (process.env.SUB2API_USER_USAGE_IDS || '').split(',').map(s => s.trim())
     .filter(s => /^[1-9]\d*$/.test(s)).map(Number).filter(Number.isSafeInteger),
+  relayUserUsageIdleProbe: process.env.SUB2API_USER_USAGE_IDLE_PROBE === '1',
   relaySubscriptionTelemetryOptIn: process.env.SUB2API_ACCOUNTS_TELEMETRY === '1',
   sub2apiAccountsSnapshotToken: (process.env.SUB2API_ACCOUNTS_SNAPSHOT_TOKEN || '').trim(),
   // 上面地址是否已配置(派生只读标记,供路由 gating 与 /api/features 使用)

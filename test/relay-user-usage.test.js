@@ -138,3 +138,37 @@ test('history is frozen after a grace period, survives restart, and a reset uses
     assert.equal((await stat(join(dir, files[0]))).mode & 0o777, 0o600);
     assert.doesNotMatch(await readFile(join(dir, files[0]), 'utf8'), /never@example.com/);
 });
+
+test('only background sampling can refresh stale quota, throttled even on repeated reads', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'usage-idle-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    let now = start + hour;
+    const probes = [];
+    const service = createUserUsage({
+        accountsFile: join(dir, 'accounts.json'), ids: [107], now: () => now,
+        probe: async id => probes.push(id),
+        read: async (id, periods) => ({ ...meta(now, start + 7 * day), observed_at: iso(start),
+            results: periods.map(() => []) })
+    });
+    await service.report(row);
+    assert.deepEqual(probes, []);
+    await service.sample(row);
+    await service.sample(row);
+    assert.deepEqual(probes, [107]);
+    now += 15 * 60000;
+    await service.report(row);
+    assert.deepEqual(probes, [107]);
+    await service.sample(row);
+    assert.deepEqual(probes, [107, 107]);
+});
+
+test('a delayed stream cannot create a new reset window before the previous quota sample', () => {
+    const state = {};
+    const first = meta(start + hour, start + 7 * day);
+    observePeriods(state, first, false);
+    state.seven_day.at(-1).users = [];
+    observeOther(state, 'seven_day', first);
+    observePeriods(state, meta(start + 2 * hour, start + 7 * day + 180000, 51), false);
+    assert.equal(state.seven_day.length, 3);
+    assert.equal(state.seven_day.at(-1).end, start + 7 * day);
+});
