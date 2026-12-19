@@ -235,6 +235,7 @@ function relayTelemetryRow(item) {
   var validCap = cap && Number.isSafeInteger(cap.total) && cap.total >= 0 && typeof cap.enabled === 'boolean';
   var validTokens = tokens && Number.isFinite(tokens.total) && tokens.total >= 0 && Number.isFinite(Date.parse(tokens.dayEnd));
   return {
+    autoFast: item.autoFast === true,
     capacity: validCap ? { total: cap.total, enabled: cap.enabled,
       current: Number.isSafeInteger(cap.current) && cap.current >= 0 ? cap.current : null } : null,
     weight: Number.isFinite(item.weight) && item.weight >= 0 ? item.weight : null,
@@ -455,6 +456,7 @@ function relayTelemetryBadges(item) {
   var priority = snapshot.priority == null ? '—' : snapshot.priority;
   return {
     dispatch: weightBadge + renderRelayCapacityBadge(snapshot.capacity) + relaySyncedWeightHTML(item, snapshot.weight)
+      + (snapshot.autoFast && item.platform === 'openai' ? '<span class="plan-badge" title="未选档位时默认申请 Fast，实际档位取决于模型和网关策略">默认 Fast</span>' : '')
       + '<span class="relay-metric" title="数字越小越优先">优先级 ' + priority + '</span>',
     tokens: relayAccountTokenBadgeHTML(snapshot.tokens)
   };

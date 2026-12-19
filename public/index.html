@@ -376,6 +376,7 @@
     .relay-token-models { margin-top: 10px; overflow-wrap: anywhere; }
     .relay-detail-source { margin-bottom: 14px; }
     @media (max-width: 768px) { .relay-usage .list-row-right { max-width: none; } }
+    #mgmtOverlay .modal:has(.relay-management) { min-width: min(760px, 92vw); }
     .relay-management { margin: 16px 0; }
     .relay-mgmt-note { color: var(--text-mute); font-size: 13px; margin: 6px 0 12px; }
     .relay-source-options, .relay-directory-search, .relay-directory-pages { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -384,9 +385,23 @@
     .relay-directory-search input { min-width: 0; }
     .relay-directory-search button { flex-shrink: 0; }
     .acct-actions .relay-plan-select { width: auto; max-width: 100%; padding: 4px 6px; font-size: 12px; }
-    @media (max-width: 560px) {
+    .relay-management .acct-item { flex-wrap: wrap; row-gap: 8px; }
+    .relay-management .acct-name, .relay-fast-status { overflow-wrap: anywhere; }
+    .relay-management .acct-actions { max-width: 100%; flex-wrap: wrap; }
+    .relay-management .relay-fast { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; padding-inline: 8px; }
+    .relay-fast[role=switch]::before { content: ''; width: 24px; height: 14px; border-radius: 9px; background: radial-gradient(circle at 7px center, white 5px, transparent 5.5px) var(--text-mute); }
+    .relay-fast[aria-checked=true]::before { background: radial-gradient(circle at 17px center, white 5px, transparent 5.5px) var(--accent); }
+    .relay-management .relay-fast[aria-checked=true] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-soft-bd); }
+    .relay-management .relay-fast:disabled { color: var(--text-soft); border-color: var(--line); cursor: not-allowed; opacity: .72; }
+    .relay-fast-note, .relay-fast-status { font-size: 12px; line-height: 1.6; color: var(--text-soft); }
+    .relay-fast-note { margin-bottom: 12px; }
+    .relay-fast-status { flex-basis: 100%; }
+    .relay-fast-status:empty { display: none; }
+    @media (max-width: 680px) {
       .relay-management .acct-item { align-items: stretch; flex-direction: column; gap: 8px; }
-      .relay-management .acct-actions { flex-wrap: wrap; margin-left: 0; }
+      .relay-management .acct-actions { margin-left: 0; }
+      .relay-management .acct-actions > * { min-height: 34px; }
+      .relay-fast-status { flex-basis: auto; }
     }
 
     .limit-row { margin-bottom: 14px; }
@@ -1007,9 +1022,9 @@
   <script src="js/app/glm-model.js?v=20261127-waterline"></script>
   <script src="js/app/platform-helpers.js?v=20261215-jimeng"></script>
   <script src="js/app/status.js?v=20261120-tooltip"></script>
-  <script src="js/app/relay-subscriptions.js?v=20261218e"></script>
+  <script src="js/app/relay-subscriptions.js?v=20261219-fast"></script>
   <script src="js/app/relay-user-usage.js?v=20261218d"></script>
-  <script src="js/app/relay-import.js?v=20261201-relay-header"></script>
+  <script src="js/app/relay-import.js?v=20261219-fast"></script>
   <script src="js/app/jimeng.js?v=20261215-jimeng-total"></script>
   <script src="js/app/cards.js?v=20261215-jimeng-credits"></script>
   <script src="js/app/detail.js?v=20261215-jimeng"></script>

@@ -63,13 +63,13 @@ function validRelayAccount(item) {
   return item && Number.isSafeInteger(item.id) && item.id > 0;
 }
 
-function relayMgmtRow(item, metadata, action) {
+function relayMgmtRow(item, metadata, action, status) {
   var name = esc(typeof item.name === 'string' && item.name ? item.name : '未命名订阅');
   var platform = relayPlatformTag(relayPlatform(item));
   return '<div class="acct-item"><div class="acct-info"><div class="acct-name">'
     + platform + ' ' + name
     + '</div><div class="acct-meta">' + metadata + '</div></div>'
-    + '<div class="acct-actions">' + action + '</div></div>';
+    + '<div class="acct-actions">' + action + '</div>' + (status || '') + '</div>';
 }
 
 function relayPlanSelect(item, options) {
@@ -83,21 +83,90 @@ function relayPlanSelect(item, options) {
     + '<option value="">未登记套餐</option>' + choices + '</select>';
 }
 
+var RELAY_FAST_READ_ONLY = '修改自动 Fast 需要 accounts.fast.write 权限，影子账号只读。';
+
+function relayFastTip(enabled) {
+  return enabled ? '点击改为跟随用户，未选档位时沿用中转站原有策略' : '点击设为默认 Fast，仅对未选档位的请求生效，可能增加费用';
+}
+
+function relayFastSwitch(item, notes) {
+  if (item.platform !== 'openai' || !['oauth', 'setup-token', 'apikey'].includes(item.type)) return '';
+  notes.add('用户可在「模型调用」选择标准或 Fast。仅当请求未指定档位时，才使用账号默认值。');
+  if (typeof item.autoFast !== 'boolean' || typeof item.canWriteAutoFast !== 'boolean') {
+    notes.add('无法读取部分账号的自动 Fast 状态，请检查中转站版本和账号权限。');
+    return '<button type="button" class="btn-sm relay-fast" disabled>自动 Fast · 未知</button>';
+  }
+  if (!item.canWriteAutoFast) notes.add(RELAY_FAST_READ_ONLY);
+  var name = esc(typeof item.name === 'string' && item.name ? item.name : '未命名订阅');
+  var tip = item.canWriteAutoFast ? relayFastTip(item.autoFast) : RELAY_FAST_READ_ONLY;
+  return '<button type="button" class="btn-sm relay-fast" role="switch" aria-checked="' + item.autoFast
+    + '" aria-label="' + name + ' 自动 Fast" data-name="' + name + '" title="' + tip + '"'
+    + (item.canWriteAutoFast ? ' onclick="setRelayAutoFast(' + item.id + ',this)"' : ' disabled')
+    + '>' + (item.autoFast ? '默认 Fast' : '跟随用户') + (item.canWriteAutoFast ? '' : ' · 只读') + '</button>';
+}
+
+async function setRelayAutoFast(id, button) {
+  if (!canManageRelaySubscriptions() || !validRelayAccount({ id }) || !button || button.disabled) return;
+  if (relayMutation && isCurrentAdminSession(relayMutation.session)) return;
+  var context = relayMgmtContext();
+  var message = document.getElementById('relayFastStatus-' + id);
+  if (!message) return;
+  var enabled = button.getAttribute('aria-checked') === 'false';
+  if (enabled && !confirm('为「' + button.dataset.name + '」(#' + id + ') 开启自动 Fast？\n\n所有分组调度到此账号时，仅未指定档位的请求会在支持的模型上默认使用 Fast，可能增加额度消耗或费用。用户明确选择的标准档会保留。分组和全局策略仍然生效。')) return;
+  if (!isCurrentRelayMgmt(context)) return;
+  relayMutation = context;
+  button.disabled = true;
+  message.textContent = '正在保存到中转站…';
+  try {
+    var data = await relayAdminRequest(RELAY_SUBSCRIPTIONS_PATH + '/' + id + '/fast', context.session,
+      { method: 'PUT', body: JSON.stringify({ enabled }) });
+    if (!isCurrentAdminSession(context.session)) return;
+    if (!data || data.enabled !== enabled) throw new RelayMgmtError(502);
+    if (canViewRelaySubscriptionTelemetry()) {
+      resetRelayTelemetry();
+      pollRelayTelemetry();
+    }
+    if (!isCurrentRelayMgmt(context)) return;
+    button.setAttribute('aria-checked', String(enabled));
+    button.textContent = enabled ? '默认 Fast' : '跟随用户';
+    button.title = relayFastTip(enabled);
+    button.disabled = false;
+    message.textContent = (enabled ? '未指定档位时默认使用 Fast。' : '已恢复跟随用户。') + '已有 WebSocket 连接需重连。';
+  } catch (error) {
+    if (!isCurrentRelayMgmt(context)) return;
+    var reason = error.status === 403 ? RELAY_FAST_READ_ONLY
+      : error.status === 409 ? '中转站账号不匹配或当前版本不支持自动 Fast。'
+      : relayMgmtError(error, '无法确认中转站的自动 Fast 状态。');
+    button.removeAttribute('role');
+    button.removeAttribute('aria-checked');
+    button.title = reason;
+    button.textContent = '自动 Fast · 未知';
+    message.innerHTML = esc(reason) + ' <button type="button" class="btn-sm" onclick="renderMgmtList()">重新读取</button>';
+  } finally {
+    if (relayMutation === context) relayMutation = null;
+  }
+}
+
 async function loadRelayManagement() {
   var list = document.getElementById('relayMgmtList');
   if (!list || !canManageRelaySubscriptions()) return;
   var context = relayMgmtContext();
   try {
-    var data = await relayAdminRequest(RELAY_SUBSCRIPTIONS_PATH, context.session);
+    var data = await relayAdminRequest(RELAY_SUBSCRIPTIONS_PATH + '?fast=1', context.session);
     if (!isCurrentRelayMgmt(context)) return;
     if (!Array.isArray(data && data.items)) throw new Error('Invalid relay subscriptions response');
-    list.innerHTML = data.items.filter(validRelayAccount).map(function(item) {
+    var notes = new Set();
+    var rows = data.items.filter(validRelayAccount).map(function(item) {
       var open = item.isPublic === true;
+      var fast = relayFastSwitch(item, notes);
       var toggle = '<button type="button" class="btn-sm" onclick="setRelaySubscriptionPublic(' + item.id + ',' + !open + ')">'
         + (open ? '设为私有' : '设为公开') + '</button>';
-      return relayMgmtRow(item, 'Sub2API · ' + (open ? '公开' : '仅管理员可见'), relayPlanSelect(item, data.planOptions) + toggle
-        + '<button type="button" class="btn-sm danger" onclick="removeRelaySubscription(' + item.id + ')">移除监控</button>');
-    }).join('') || '暂无中转站订阅';
+      var metadata = 'Sub2API' + (fast ? ' #' + item.id : '') + ' · ' + (open ? '公开' : '仅管理员可见');
+      return relayMgmtRow(item, metadata, fast + relayPlanSelect(item, data.planOptions) + toggle
+        + '<button type="button" class="btn-sm danger" onclick="removeRelaySubscription(' + item.id + ',' + !!fast + ')">移除监控</button>',
+        fast && '<div class="relay-fast-status" role="status" id="relayFastStatus-' + item.id + '"></div>');
+    }).join('');
+    list.innerHTML = (notes.size ? '<p class="relay-fast-note">' + Array.from(notes).join('<br>') + '</p>' : '') + (rows || '暂无中转站订阅');
   } catch (error) {
     if (isCurrentRelayMgmt(context)) list.textContent = relayMgmtError(error, '无法加载中转站监控，请稍后重试。');
   }
@@ -191,9 +260,10 @@ function importRelaySubscription(id) {
   if (publicChoice) return changeRelaySubscription(id, { isPublic: publicChoice.checked === true }, 'POST');
 }
 
-function removeRelaySubscription(id) {
+function removeRelaySubscription(id, supportsFast) {
   if (!canManageRelaySubscriptions() || !validRelayAccount({ id })) return;
-  if (confirm('移除此订阅的用量监控？不会删除中转站账号。')) return changeRelaySubscription(id, null, 'DELETE');
+  var note = supportsFast ? '\n移除监控会保留中转站的自动 Fast 设置，如需停用请先关闭。' : '';
+  if (confirm('移除此订阅的用量监控？不会删除中转站账号。' + note)) return changeRelaySubscription(id, null, 'DELETE');
 }
 
 function setRelaySubscriptionPublic(id, isPublic) {

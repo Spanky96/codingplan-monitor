@@ -207,7 +207,7 @@ test('telemetry is keyed across mixed sorting and distinguishes actual zero, sto
     const rows = [sample('r_zero', [window('five_hour', 0)], { weight: 10, weightBase: 10 }),
         sample('r_busy', [window('five_hour', 80)], { weight: 3, weightBase: 3 }), sample('r_unknown', [])];
     const snapshot = [
-        { key: 'r_zero', capacity: { current: 0, total: 5, enabled: true }, weight: 7, priority: 3,
+        { key: 'r_zero', autoFast: true, capacity: { current: 0, total: 5, enabled: true }, weight: 7, priority: 3,
             tokens: { total: 0, models: [], dayEnd: soon } },
         { key: 'r_busy', capacity: { current: 4, total: 4, enabled: false }, weight: 3, priority: 100,
             tokens: { total: 13, models: [{ model: '<name>', total: 13 }], dayEnd: tomorrow } },
@@ -223,6 +223,8 @@ test('telemetry is keyed across mixed sorting and distinguishes actual zero, sto
     // 中转站侧实际生效值(7)与之不一致时单独提示,便于发现尚未同步或账号名未匹配
     assert.match(card(html, 'r_zero'), /weight-badge w-high"[^>]*>10\.0<\/span>[^]*?cap-pill[^]*?中转站权重 7<[^]*?优先级 3/);
     assert.doesNotMatch(card(html, 'r_zero'), /权重 10|>7</);
+    assert.match(card(html, 'r_zero'), />默认 Fast</);
+    assert.doesNotMatch(card(html, 'r_busy'), /默认 Fast/);
     assert.match(card(html, 'r_busy'), /weight-badge w-low"[^>]*>3\.0<\/span>[^]*?已停调度[^]*?4\|4/);
     assert.doesNotMatch(card(html, 'r_busy'), /中转站权重/, 'an agreed synced weight adds no noise');
     assert.doesNotMatch(card(html, 'r_unknown'), /weight-badge|中转站权重/);

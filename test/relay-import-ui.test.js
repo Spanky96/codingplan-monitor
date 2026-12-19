@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const publicDir = join(__dirname, '../public');
 const index = readFileSync(join(publicDir, 'index.html'), 'utf8');
 const subscriptions = '/api/relay/subscriptions';
+const management = subscriptions + '?fast=1';
 const usage = subscriptions + '/usage';
 const directory = '/api/relay/accounts';
 const reset = new Date(Date.now() + 5 * 60 * 60_000).toISOString();
@@ -60,7 +61,7 @@ function harness({ admin = false, filters = [], routes = {} } = {}) {
             if (url === '/api/features') return ok({ relayEnabled: true, relaySubscriptionUsageEnabled: true });
             if (url === '/api/usage' || url === '/api/usage?force=1') return ok([local]);
             if (url === '/api/expire' || url === '/api/accounts') return ok([]);
-            if (url === usage || url === subscriptions) return ok({ items: [] });
+            if (url === usage || url === management || url === subscriptions) return ok({ items: [] });
             throw new Error('Unexpected request: ' + url);
         }
     });
@@ -157,10 +158,8 @@ test('management offers manual and relay sources; search, import, refresh, and r
     const { ui, el, calls } = harness({ admin: true, routes: {
         [directory + '?page=1']: page,
         [directory + '?page=2&search=Open%26AI']: page,
-        [subscriptions]: options => {
-            if (options.method === 'POST') { imported = true; return ok({}); }
-            return ok({ items: imported ? [{ ...account, isPublic: true }] : [] });
-        },
+        [subscriptions]: options => { assert.equal(options.method, 'POST'); imported = true; return ok({}); },
+        [management]: () => ok({ items: imported ? [{ ...account, isPublic: true }] : [] }),
         [subscriptions + '/23']: () => { imported = false; return ok({}); },
         [usage]: () => ok({ items: imported ? [remote] : [] })
     } });
@@ -200,7 +199,7 @@ test('plan selector rolls back an unsuccessful save and can retry', async () => 
     const account = { id: 23, name: 'Test account', platform: 'openai', type: 'oauth' };
     const planOptions = [{ value: 'prolite', label: 'Pro $100' }];
     const { ui, el, calls } = harness({ admin: true, routes: {
-        [subscriptions]: () => ok({ items: [{ ...account, planType }], planOptions }),
+        [management]: () => ok({ items: [{ ...account, planType }], planOptions }),
         [subscriptions + '/23']: options => {
             if (!accept) return error(500);
             planType = JSON.parse(options.body).planType;
@@ -225,6 +224,116 @@ test('plan selector rolls back an unsuccessful save and can retry', async () => 
     assert.equal(calls.filter(call => call.method === 'PATCH').length, 2);
 });
 
+const fastPath = subscriptions + '/23/fast';
+const fastAccount = { id: 23, platform: 'openai', type: 'oauth', name: 'A <team> "B"', autoFast: false, canWriteAutoFast: true };
+
+function fastButton(enabled = false) {
+    return {
+        dataset: { name: fastAccount.name }, 'aria-checked': String(enabled), disabled: false,
+        getAttribute(key) { return this[key]; },
+        setAttribute(key, value) { this[key] = value; },
+        removeAttribute(key) { delete this[key]; }
+    };
+}
+
+test('only supported OpenAI subscriptions show automatic Fast and missing capability is never displayed as off', async () => {
+    const items = [fastAccount, { ...fastAccount, id: 24, type: 'apikey', autoFast: true, canWriteAutoFast: false },
+        { ...fastAccount, id: 25, type: 'setup-token', autoFast: undefined },
+        { ...fastAccount, id: 26, canWriteAutoFast: 'yes' },
+        { ...fastAccount, id: 27, platform: 'anthropic' }, { ...fastAccount, id: 28, type: 'upstream' }];
+    const { ui, el } = harness({ admin: true, routes: { [management]: ok({ items }) } });
+    await turn();
+    ui.openMgmtInner();
+    await turn();
+    const rows = el('relayMgmtList').innerHTML;
+    assert.match(rows, /role="switch" aria-checked="false"[^>]*data-name="A &lt;team&gt; &quot;B&quot;"[^>]*onclick="setRelayAutoFast\(23,this\)"/);
+    assert.match(rows, /role="switch" aria-checked="true"[^>]* disabled/);
+    assert.equal((rows.match(/onclick="setRelayAutoFast/g) || []).length, 1);
+    assert.equal((rows.match(/disabled>自动 Fast · 未知/g) || []).length, 2);
+    assert.equal((rows.match(/class="btn-sm relay-fast"/g) || []).length, 4);
+    assert.match(rows, /accounts\.fast\.write/);
+    assert.match(rows, />跟随用户</);
+    assert.match(rows, />默认 Fast · 只读</);
+    assert.match(rows, /中转站版本/);
+    assert.doesNotMatch(rows, /<team>/);
+});
+
+test('Fast changes require confirmation on enable, wait for a matching acknowledgment and refresh telemetry', async () => {
+    const wait = deferred();
+    const { ui, calls } = harness({ admin: true, routes: { [management]: ok({ items: [fastAccount] }),
+        [fastPath]: ({ body }) => JSON.parse(body).enabled ? wait.response : ok({ enabled: false }) } });
+    await turn();
+    ui.openMgmtInner();
+    await turn();
+    ui.FEATURES.relaySubscriptionTelemetryEnabled = true;
+    let polls = 0;
+    ui.pollRelayTelemetry = () => { polls++; };
+    const prompts = [];
+    let accept = false;
+    ui.confirm = msg => { prompts.push(msg); return accept; };
+    const button = fastButton();
+    await ui.setRelayAutoFast(23, button);
+    assert.match(prompts[0], /A <team> "B".*#23.*自动 Fast[^]*分组和全局策略/);
+    assert.match(prompts[0], /额度消耗或费用/);
+    assert.match(prompts[0], /仅未指定档位.*标准档会保留/);
+    assert.ok(!calls.some(c => c.url === fastPath));
+    accept = true;
+    const saving = ui.setRelayAutoFast(23, button);
+    assert.equal(button.disabled, true);
+    assert.equal(button['aria-checked'], 'false');
+    await ui.setRelayAutoFast(23, button);
+    await ui.setRelayAutoFast(24, fastButton());
+    assert.equal(calls.filter(c => c.method === 'PUT').length, 1);
+    assert.equal(polls, 0);
+    wait.resolve(ok({ enabled: true }));
+    await saving;
+    assert.equal(button['aria-checked'], 'true');
+    assert.equal(button.textContent, '默认 Fast');
+    assert.equal(button.disabled, false);
+    assert.equal(polls, 1);
+    accept = false;
+    await ui.removeRelaySubscription(23, true);
+    assert.match(prompts.at(-1), /保留中转站的自动 Fast 设置/);
+    await ui.setRelayAutoFast(23, button);
+    assert.equal(button['aria-checked'], 'false');
+    assert.equal(button.textContent, '跟随用户');
+    assert.equal(polls, 2);
+    const writes = calls.filter(c => c.method === 'PUT');
+    assert.deepEqual(writes.map(c => JSON.parse(c.body)), [{ enabled: true }, { enabled: false }]);
+    assert.ok(writes.every(c => c.url === fastPath && c.headers['X-Auth-Password'] === 'test-password'));
+});
+
+test('Fast write failures show safe recovery hints and never claim an unconfirmed setting', async () => {
+    for (const [reply, hint] of [[error(403), /accounts\.fast\.write/], [error(409), /不匹配/],
+        [error(502), /无法确认/], [ok({ enabled: false }), /无法确认/], [ok({ enabled: 1 }), /无法确认/]]) {
+        const { ui, el } = harness({ admin: true, routes: { [fastPath]: reply } });
+        await turn();
+        const button = fastButton();
+        await ui.setRelayAutoFast(23, button);
+        assert.equal(button.disabled, true);
+        assert.equal(button['aria-checked'], undefined);
+        assert.match(button.textContent, /未知/);
+        const notice = el('relayFastStatus-23').innerHTML;
+        assert.match(notice, hint);
+        assert.match(notice, /重新读取/);
+        assert.doesNotMatch(notice, /upstream/);
+    }
+});
+
+test('Fast writes ignore guests and discard acknowledgments received after logout', async () => {
+    const wait = deferred();
+    const { ui, calls } = harness({ admin: true, routes: { [fastPath]: wait.response } });
+    await turn();
+    const button = fastButton();
+    const pending = ui.setRelayAutoFast(23, button);
+    ui.logoutAdmin();
+    wait.resolve(ok({ enabled: true }));
+    await pending;
+    assert.equal(button['aria-checked'], 'false');
+    await ui.setRelayAutoFast(23, fastButton());
+    assert.equal(calls.filter(c => c.url === fastPath).length, 1);
+});
+
 test('disabled features never call relay endpoints; missing admin key leaves the manual form usable', async () => {
     for (const relayEnabled of [false, true]) {
         const { ui, el, calls } = harness({ admin: true, routes: {
@@ -237,14 +346,14 @@ test('disabled features never call relay endpoints; missing admin key leaves the
         assert.match(el('mgmtBody').innerHTML, /f_platform/);
         assert.doesNotMatch(el('mgmtBody').innerHTML, /onclick="openRelayImport\(/);
         assert.equal(/只读密钥/.test(el('mgmtBody').innerHTML), relayEnabled);
-        assert.ok(!calls.some(call => call.url === subscriptions || call.url.startsWith(directory)));
+        assert.ok(!calls.some(call => call.url === management || call.url === subscriptions || call.url.startsWith(directory)));
         assert.equal(calls.some(call => call.url === usage), false);
     }
 });
 
 test('admin 503 and feed failures show safe errors and do not erase persisted filters', async () => {
     const { ui, el } = harness({ admin: true, filters: ['openai'], routes: {
-        [usage]: error(502), [subscriptions]: error(503), [directory + '?page=1']: error(503)
+        [usage]: error(502), [management]: error(503), [directory + '?page=1']: error(503)
     } });
     await turn();
     assert.match(el('cardGrid').innerHTML, /用量加载失败/);

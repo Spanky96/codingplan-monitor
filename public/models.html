@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>模型调用</title>
-  <link rel="stylesheet" href="models.css">
+  <link rel="stylesheet" href="models.css?v=20261219-fast">
 </head>
 <body>
 
@@ -47,6 +47,14 @@
           <option value="">— 设置 API Key 后自动加载可用模型 —</option>
         </select>
       </div>
+      <div class="field hidden" id="service_tier_field">
+        <label for="service_tier">服务档位</label>
+        <select id="service_tier" aria-describedby="service_tier_hint" disabled>
+          <option value="">跟随账号</option>
+          <option value="default">标准</option>
+          <option value="priority">Fast</option>
+        </select>
+      </div>
       <div class="field hidden" id="duration_field">
         <label for="duration">视频时长(秒)</label>
         <select id="duration"></select>
@@ -56,6 +64,7 @@
         <select id="resolution"></select>
       </div>
     </div>
+    <p class="field-hint hidden" id="service_tier_hint">跟随账号时由中转站选择档位。Fast 可能额外扣费，实际档位和费用取决于中转站策略与上游支持情况。</p>
   </div>
 
   <!-- 输入参数 -->
@@ -349,6 +358,6 @@
 <div class="toast" id="toast"></div>
 
 <script src="models-audio.js"></script>
-<script src="models.js"></script>
+<script src="models.js?v=20261219-fast"></script>
 </body>
 </html>

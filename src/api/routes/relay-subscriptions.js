@@ -5,7 +5,7 @@ const config = require('../../config');
 const weights = require('../../weights');
 const { checkAuth, isAuthed } = require('../auth');
 const privacy = require('../privacy');
-const { isId, isSubscriptionKey, registeredPlanLabel, OPENAI_PLAN_LABELS, hasUnlimitedFiveHour, weightConfigRecord } = require('../relay-subscription-data');
+const { isId, isSubscriptionKey, registeredPlanLabel, OPENAI_PLAN_LABELS, hasUnlimitedFiveHour, weightConfigRecord, supportsAutoFast } = require('../relay-subscription-data');
 const { createSubscriptionStore } = require('../relay-subscription-store');
 const { createRelaySubscriptionClient, RelayRequestError, PAGE_SIZE } = require('../relay-subscription-client');
 const { createSubscriptionUsage } = require('../relay-subscription-usage');
@@ -117,11 +117,36 @@ function registerManager(app, store, client, usage) {
         res.json({ ...result, items: result.items.map(item => ({ ...item, imported: imported.has(item.id) })) });
     }));
 
-    app.get(SUBSCRIPTIONS_ROUTE, adminMiddleware, enableImport, responseHandler((req, res) => {
-        const items = store.list().map(adminRecord);
+    app.get(SUBSCRIPTIONS_ROUTE, adminMiddleware, enableImport, responseHandler(async (req, res) => {
+        // Keep the default list local for callers that only manage monitoring settings.
+        const accounts = req.query.fast === '1' ? await client.authorizedLinks(store.list().filter(supportsAutoFast)) : [];
+        const byKey = new Map(accounts.map(({ link, metadata }) => [link.key, metadata]));
+        const items = store.list().map(row => {
+            const item = adminRecord(row);
+            const metadata = byKey.get(row.key);
+            if (typeof metadata?.autoFast === 'boolean') {
+                item.autoFast = metadata.autoFast;
+                item.canWriteAutoFast = metadata.canWriteAutoFast;
+            }
+            return item;
+        });
         const planOptions = items.some(row => row.platform === 'openai' && row.type === 'oauth')
             ? Object.entries(OPENAI_PLAN_LABELS).map(([value, label]) => ({ value, label })) : null;
         res.json({ items, ...(planOptions && { planOptions }) });
+    }));
+
+    // Fast is a setting of the exact upstream account, independent of local
+    // subscription metadata and name-based scheduling weights.
+    app.put(SUBSCRIPTIONS_ROUTE + '/:id/fast', adminMiddleware, enableImport, parseBody, responseHandler(async (req, res) => {
+        const id = subscriptionId(req.params.id);
+        const enabled = req.body?.enabled;
+        if (!isId(id) || typeof enabled !== 'boolean' || Object.keys(req.body).length !== 1) {
+            return res.status(400).json({ error: '账号 ID 或自动 Fast 设置无效' });
+        }
+        const link = store.list().find(row => row.id === id);
+        if (!link) return res.status(404).json({ error: '未找到监控关联' });
+        if (!supportsAutoFast(link)) return res.status(400).json({ error: '此账号不支持自动 Fast' });
+        res.json(await client.setAutoFast(link, enabled, () => store.list().some(row => row.key === link.key)));
     }));
 
     app.post(SUBSCRIPTIONS_ROUTE, adminMiddleware, enableImport, parseBody, responseHandler(async (req, res) => {

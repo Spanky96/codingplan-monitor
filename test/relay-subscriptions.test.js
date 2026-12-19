@@ -126,7 +126,7 @@ function directoryPage(url, accounts) {
     return { items, page, page_size: pageSize, total: matches.length, pages: Math.max(1, Math.ceil(matches.length / pageSize)) };
 }
 
-async function fakeRelay(t, accounts = [], { batch = () => ({ usage: {}, errors: {} }), redirect, allowUsage = () => true, userSnapshot } = {}) {
+async function fakeRelay(t, accounts = [], { batch = () => ({ usage: {}, errors: {} }), redirect, allowUsage = () => true, userSnapshot, updateFast } = {}) {
     let calls = [];
     const server = createServer(async (req, res) => {
         try {
@@ -145,6 +145,10 @@ async function fakeRelay(t, accounts = [], { batch = () => ({ usage: {}, errors:
                 if (!redirect) return envelope(res, directoryPage(url, accounts));
                 res.writeHead(302, { location: redirect });
                 return res.end();
+            }
+            if (req.method === 'PUT' && updateFast) {
+                const match = accounts.find(({ id }) => url.pathname === `${UPSTREAM_ACCOUNTS}/${id}`);
+                return updateFast(match, body, res);
             }
             if (req.method === 'GET' && url.pathname.startsWith(`${UPSTREAM_ACCOUNTS}/`)) {
                 const match = accounts.find(({ id }) => url.pathname === `${UPSTREAM_ACCOUNTS}/${id}`);
@@ -225,6 +229,7 @@ function assertScopedCalls(relay) {
 
 const protectedRequests = [
     [DIRECTORY, 'GET'], [SUBSCRIPTIONS, 'GET'],
+    [`${SUBSCRIPTIONS}?fast=1`, 'GET'], [`${SUBSCRIPTIONS}/1/fast`, 'PUT', { enabled: true }],
     [SUBSCRIPTIONS, 'POST', { id: 1 }], [`${SUBSCRIPTIONS}/1`, 'DELETE'],
 ];
 
@@ -627,4 +632,75 @@ test('user breakdown is LAN-only even for admins, allowlisted and rechecked afte
     resume.resolve();
     json(await pending, 404);
     for (const file of await readdir(dir)) assertRedacted(await readFile(join(dir, file), 'utf8'));
+});
+
+test('auto Fast is scoped to the exact linked account, survives relinking and sends only one boolean', { timeout: TIMEOUT_MS }, async t => {
+    const rows = ['oauth', 'apikey', 'setup-token'].map((type, i) => ({
+        ...account(i + 1, 'Same name'), type, openai_auto_fast: false, can_write_openai_auto_fast: true,
+    }));
+    const dir = await fixtureDir(t);
+    const relay = await fakeRelay(t, rows, {
+        batch: successfulBatch,
+        updateFast: (row, body, res) => {
+            row.openai_auto_fast = body.openai_auto_fast;
+            return envelope(res, row);
+        }
+    });
+    const app = await startApp(t, dir, relay.baseUrl);
+    for (const row of rows) await select(app, row.id, true);
+    const read = async () => json(await app.request(SUBSCRIPTIONS + '?fast=1')).items
+        .map(item => [item.id, item.autoFast, item.canWriteAutoFast]).sort();
+    const toggle = enabled => app.request(SUBSCRIPTIONS + '/1/fast', { method: 'PUT', body: { enabled } });
+    assert.deepEqual(await read(), [[1, false, true], [2, false, true], [3, false, true]]);
+    assert.deepEqual(json(await toggle(true)), { enabled: true });
+    assert.deepEqual(await read(), [[1, true, true], [2, false, true], [3, false, true]]);
+    assert.doesNotMatch((await app.request(USAGE, { admin: false })).text, /autoFast|openai_auto_fast|canWrite/);
+    assert.doesNotMatch(await readFile(join(dir, 'accounts.json.relay-subscriptions.json'), 'utf8'), /fast/i);
+    json(await app.request(SUBSCRIPTIONS + '/1', { method: 'DELETE' }));
+    json(await toggle(false), 404);
+    await select(app, 1);
+    assert.deepEqual((await read())[0], [1, true, true]);
+    assert.deepEqual(json(await toggle(false)), { enabled: false });
+    assert.deepEqual((await read())[0], [1, false, true]);
+    const writes = relay.calls().filter(c => c.method === 'PUT');
+    assert.deepEqual(writes.map(c => c.body), [{ openai_auto_fast: true }, { openai_auto_fast: false }]);
+    for (const { path, query, headers } of writes) {
+        assert.equal(path, UPSTREAM_ACCOUNTS + '/1');
+        assert.equal(query.toString(), '');
+        assert.equal(headers['x-api-key'], SCOPED_KEY);
+        assert.equal(headers['x-auth-password'], undefined);
+    }
+});
+
+test('auto Fast rejects old, out-of-scope, unsupported and inconsistent upstream accounts and acknowledgments', { timeout: TIMEOUT_MS }, async t => {
+    const rows = [account(1), account(2, 'Other platform', 'anthropic'), account(3), account(4), account(5), account(6)];
+    rows[2].openai_auto_fast = true;
+    rows[2].can_write_openai_auto_fast = false;
+    for (const row of rows.slice(3)) Object.assign(row, { openai_auto_fast: false, can_write_openai_auto_fast: true });
+    const relay = await fakeRelay(t, rows, { updateFast: (row, body, res) => {
+        if (row.id === 6) return send(res, 403, { message: RAW_FAILURE });
+        return envelope(res, { id: 5, openai_auto_fast: row.id === 4, secret: RAW_FAILURE });
+    } });
+    const app = await startApp(t, await fixtureDir(t), relay.baseUrl);
+    for (const row of rows) await select(app, row.id);
+    const toggle = (id, body = { enabled: true }) => app.request(SUBSCRIPTIONS + '/' + id + '/fast', { method: 'PUT', body });
+    for (const body of [{}, { enabled: 'true' }, { enabled: null }, { enabled: 1 }, { enabled: true, id: 2 }]) {
+        json(await toggle(4, body), 400);
+    }
+    json(await app.request(SUBSCRIPTIONS + '/4', { method: 'PATCH', body: { autoFast: true } }), 400);
+    json(await toggle('01'), 400);
+    json(await toggle(99), 404);
+    json(await toggle(1), 409);
+    json(await toggle(2), 400);
+    json(await toggle(3), 403);
+    rows[3].type = 'apikey';
+    json(await toggle(4), 409);
+    const { items } = json(await app.request(SUBSCRIPTIONS + '?fast=1'));
+    assert.deepEqual(items.map(row => row.autoFast), [undefined, undefined, true, undefined, false, false]);
+    assert.equal(items[2].canWriteAutoFast, false);
+    assert.equal(relay.calls().filter(c => c.method === 'PUT').length, 0);
+    rows[3].type = 'oauth';
+    json(await toggle(4), 502); // mismatched id
+    json(await toggle(5), 502); // mismatched value
+    json(await toggle(6), 403); // permission revoked during save
 });

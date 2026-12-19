@@ -516,7 +516,7 @@ function telemetryByKey(response) {
     assert.deepEqual(Object.keys(data), ['items']);
     for (const item of data.items) {
         assertOpaque(item);
-        assert.ok(Object.keys(item).every(key => ['key', 'capacity', 'weight', 'priority', 'tokens'].includes(key)));
+        assert.ok(Object.keys(item).every(key => ['key', 'capacity', 'weight', 'priority', 'tokens', 'autoFast'].includes(key)));
     }
     assert.equal(new Set(data.items.map(({ key }) => key)).size, data.items.length);
     return new Map(data.items.map(item => [item.key, item]));
@@ -543,7 +543,8 @@ test('telemetry joins exact scoped IDs from the accounts base and projects only 
     const known = weight(801, { concurrency_available: true, priority: 99 });
     // 显式声明未测量 → 保留未知;中转站实测的 0(无标记)则照实上报(见下一个用例)
     const unknown = weight(802, { weight: 0, effective_schedulable: false, concurrency_available: false });
-    const relay = await relayFor(t, accountsHandler({ prefix, detail: id => account(id, { priority: id === 801 ? 7 : 2 }), snapshot: snapshots({
+    const relay = await relayFor(t, accountsHandler({ prefix, detail: id => account(id, { priority: id === 801 ? 7 : 2,
+        openai_auto_fast: id === 801, can_write_openai_auto_fast: true }), snapshot: snapshots({
         prefix, weights: () => [weight(899), unknown, known],
         tokens: () => [tokenRow(899, 'unselected'), tokenRow(802, 'idle-model', 0), tokenRow(801), tokenRow(801, 'other-model', 8)],
     }) }), prefix);
@@ -557,7 +558,7 @@ test('telemetry joins exact scoped IDs from the accounts base and projects only 
     const byKey = telemetryByKey(await app.request(TELEMETRY));
     assert.deepEqual([...byKey.keys()].toSorted(), [first.key, second.key].toSorted());
     assert.deepEqual(byKey.get(first.key), {
-        key: first.key, capacity: { current: 0, total: 5, enabled: true }, weight: 1.25, priority: 7,
+        key: first.key, autoFast: true, capacity: { current: 0, total: 5, enabled: true }, weight: 1.25, priority: 7,
         tokens: { total: 20, models: [{ model: 'fixture-model', total: 12 }, { model: 'other-model', total: 8 }], dayEnd: DAY_END },
     });
     assert.deepEqual(byKey.get(second.key), {
@@ -572,7 +573,7 @@ test('telemetry joins exact scoped IDs from the accounts base and projects only 
     const [visible] = json(await app.request(USAGE, guest)).items;
     assert.equal(visible.key, first.key);
     assert.equal(visible.privacyMasked, true);
-    for (const field of ['capacity', 'weight', 'priority', 'tokens', 'id']) assert.equal(Object.hasOwn(visible, field), false);
+    for (const field of ['capacity', 'weight', 'priority', 'tokens', 'id', 'autoFast', 'canWriteAutoFast']) assert.equal(Object.hasOwn(visible, field), false);
     assert.equal(relay.calls().length, warm);
 });
 

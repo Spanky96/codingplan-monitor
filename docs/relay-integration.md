@@ -23,6 +23,31 @@
 
 确认同一 HTTPS 账号基址的目录和快照来自同一个中转站后，可以设置 `SUB2API_ACCOUNTS_TELEMETRY=1`，为管理员展示调度量、容量、优先级和今日 Token。配 `SUB2API_ACCOUNTS_SNAPSHOT_TOKEN` 后还可看该账号的今日 Token；不会继承可能属于别的地址的快照密钥，且不会把统计当成订阅额度。导入项不进入本地 GLM 调度或 Key 管理；权重由 Usage 按订阅自身窗口计算并可配置（见下）。导入与手动添加的 Sub2API 用户余额账号是不同功能。
 
+### 按上游账号开启 Codex 自动 Fast
+
+**用户按请求选择**　在 Usage「模型调用」页用自己的中转站 API Key 加载支持 Fast 的 GPT 模型，然后在模型名称旁选服务档位。切换模型或密钥、重载页面或载入历史时恢复「跟随账号」。本页只影响从这里发出的请求。
+
+| 服务档位 | 发送的 `service_tier` | 中转站行为 |
+| --- | --- | --- |
+| 跟随账号 | 省略 | 使用实际调度到的账号默认值 |
+| 标准 | `default` | 明确请求标准档，即使账号开启默认 Fast |
+| Fast | `priority` | 明确请求 Fast，即使账号设置为跟随用户 |
+
+**Codex 和 API**　使用中转站的 Codex CLI 可运行 `codex -c 'service_tier="fast"'`，或者在 `~/.codex/config.toml` 顶层设置 `service_tier = "fast"`。选择支持 Fast 的模型。恢复标准偏好可删除该配置并新开会话。[Codex 配置说明](https://learn.chatgpt.com/docs/config-file/config-reference)列出了支持的档位。用本机 CLI 0.179.0 和模拟中转站验证时，标准模式会省略档位，模型目录未声明 Fast 时也可能省略，因此希望用户完全自主切换的共享账号应保持「跟随用户」。调用 `/v1/responses` 或 `/v1/chat/completions` 时可以直接按上表传参。
+
+**账号默认值**　管理员可在 **管理账号 → Sub2API 订阅监控** 为每个上游账号选择「跟随用户」或「默认 Fast」。默认跟随用户。切到默认 Fast 后，所有分组中调度到该账号且未指定档位的请求，在模型支持并有对应费率时会自动申请 Fast。
+
+1. 先升级配套的 lwsub2api，再升级 Usage。开关默认关闭，使用中转站现有的账号扩展字段，无需改表或开启智能调度。
+2. 在中转站的管理员密钥设置里，给 `SUB2API_ADMIN_API_KEY` 对应的受限密钥增加 `accounts.fast.write`，限定到目标 OpenAI 分组和账号类型。保留原监控读取权限。只读密钥可查看状态，影子账号只读。旧版中转站或读取失败时显示「未知」，不会提交写入。
+3. 在 Usage 导入目标账号，核对名称和 ID，点击「跟随用户」并确认费用提示。支持 OpenAI OAuth、Setup Token 和 API Key 上游。开关按账号 ID 直接保存到中转站，与权重的名称前缀匹配无关。开启 `SUB2API_ACCOUNTS_TELEMETRY=1` 后，管理员还能在卡片和列表看到「默认 Fast」标记。
+4. 让客户端新发一个支持 Fast 的模型请求，已有 WebSocket 会话先重连。在中转站使用记录里核对实际选中的账号和服务档位。开关表示该账号已配置自动申请，不能保证上游一定加速。
+
+**策略与计费**　账号默认值会保留显式的 `default`、`auto`、`flex`、`scale` 和 `ultrafast`。分组强制策略优先，用户及全局 Fast/Flex 策略仍能改写、过滤或拦截。按 [OpenAI Fast 模式说明](https://developers.openai.com/api/docs/guides/fast-mode)，支持的模型上 `fast` 与 `priority` 等效。当前 lwsub2api 按 Token 计费时，GPT-6.2 Astra 和 GPT-6.3 Astra 的 Fast 单价为标准的 2 倍，GPT-5.5 为 2.5 倍，再应用用户或分组等倍率。渠道可覆盖，分组可配置免费 Fast。按次收费另计。在中转站「使用记录」查看服务档位和实际扣费。预扣估算可能低于最终费用。Codex OAuth 上游即使回报 `default`，仍可能按发出的 Fast 结算。
+
+**停用与回滚**　关闭开关后恢复客户端和中转站原有策略，显式 Fast 或分组强制 Fast 仍可生效。移除监控不会清除中转站的开关。若需要彻底撤销自动申请，请先关闭开关，再移除关联、撤销写权限或回滚服务。
+
+若要让用户自由选择，在 sub2api 编辑 OpenAI 或 Composite 分组时保持「强制使用 Fast（priority）」及强制 Ultrafast 关闭，核查管理员设置中的 Fast/Flex 规则。
+
 ### OpenAI 订阅的用户用量
 
 配置 `SUB2API_USER_USAGE_IDS=106,107,108` 后，从局域网用内网 IP 直接打开面板，在对应 OpenAI 卡片或列表行点击「详情」。已公开的订阅无需登录。未公开订阅仍沿用原可见性。公网地址、域名和带代理转发头的访问均不提供这份报表，包括已登录的管理员。隐私模式下以用户序号显示。

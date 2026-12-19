@@ -6,7 +6,6 @@ const { isId } = require('./relay-subscription-data');
 
 const CAPACITY_TTL_MS = 25_000;
 const TOKENS_TTL_MS = 55_000;
-const SCOPE_PARALLELISM = 8;
 const MAX_MODEL_LENGTH = 200;
 
 function snapshotReader(baseUrl, path, ttl, normalize, token) {
@@ -88,6 +87,7 @@ function makeTelemetryItem(link, metadata, snapshot, tokens, topAvailable) {
     const weight = snapshot?.weight;
     return {
         key: link.key,
+        ...(metadata.autoFast === true && { autoFast: true }),
         ...(capacity && { capacity }),
         ...(Number.isSafeInteger(priority) && priority >= 0 && { priority }),
         ...(Number.isFinite(weight) && weight >= 0 && { weight }),
@@ -99,31 +99,10 @@ function createSubscriptionTelemetry({ baseUrl, client, token, allowLoopback = f
     const endpoint = relayAccountBaseUrl(baseUrl, { allowLoopback });
     const readCapacity = snapshotReader(endpoint, '/api/weight-snapshot', CAPACITY_TTL_MS, normalizeCapacity);
     const readTokens = token && snapshotReader(endpoint, '/api/account-token-snapshot', TOKENS_TTL_MS, normalizeTokens, token);
-    const verifying = new Map();
-
-    function verify(link, signal) {
-        if (!verifying.has(link.key)) {
-            verifying.set(link.key, client.telemetryMetadata(link.id, signal).then(metadata => {
-                return metadata.platform === link.platform && metadata.type === link.type ? metadata : null;
-            }).catch(() => null).finally(() => verifying.delete(link.key)));
-        }
-        return verifying.get(link.key);
-    }
-
-    async function authorize(links) {
-        const permitted = [];
-        const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-        for (let offset = 0; offset < links.length && !signal.aborted; offset += SCOPE_PARALLELISM) {
-            const batch = links.slice(offset, offset + SCOPE_PARALLELISM);
-            const results = await Promise.all(batch.map(async link => ({ link, metadata: await verify(link, signal) })));
-            permitted.push(...results.filter(row => row.metadata));
-        }
-        return permitted;
-    }
 
     async function get(links) {
         if (!endpoint || !links.length) return [];
-        const permitted = await authorize(links);
+        const permitted = await client.authorizedLinks(links);
         if (!permitted.length) return [];
         const [capacity, tokens] = await Promise.all([readCapacity(), readTokens ? readTokens() : null]);
         return permitted.map(({ link, metadata }) => {

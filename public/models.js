@@ -105,7 +105,7 @@ function clearConfig() {
   if (typeof clearAudioState === 'function') clearAudioState();
   POOL = [];
   SEL = [];
-  modelsLoaded = false;
+  resetModelCatalog();
   $('model_name').innerHTML = '<option value="">— 设置 API Key 后自动加载可用模型 —</option>';
   setModelGate('(请先在上方设置 API Key)', true);
   showConfigStatus('已清除浏览器本地数据');
@@ -132,6 +132,21 @@ function apiKey() {
 
 /* ================= 可用模型加载(按 API Key) ================= */
 var modelsLoaded = false;
+var catalogVersion = 0;
+var fastChatModels = new Set();
+function resetModelCatalog() {
+  catalogVersion++;
+  modelsLoaded = false;
+  fastChatModels.clear();
+  resetChatTier();
+}
+function resetChatTier() {
+  var enabled = fastChatModels.has($('model_name').value);
+  $('service_tier').value = '';
+  $('service_tier').disabled = !enabled;
+  $('service_tier_field').classList.toggle('hidden', !enabled);
+  $('service_tier_hint').classList.toggle('hidden', !enabled);
+}
 function setModelGate(hint, disabled) {
   $('model_name').disabled = !!disabled;
   var el = $('model_gate_hint');
@@ -140,6 +155,8 @@ function setModelGate(hint, disabled) {
 /* 第一步:用户设置 Key 后,经 GET {API_URL}/models 拉取该 Key 分组内
  * 可调用的上游模型(sub2api 按账号模型映射返回),再渲染可选模型。 */
 function loadModels() {
+  resetModelCatalog();
+  var version = catalogVersion;
   if (!API_URL) { setModelGate('(网关未配置)', true); return; }
   var key = readApiKey();
   if (!key) {
@@ -150,8 +167,8 @@ function loadModels() {
   fetch(API_URL + '/models', { headers: { 'Authorization': 'Bearer ' + key } })
     .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, json: j }; }); })
     .then(function (resp) {
+      if (version !== catalogVersion) return;
       if (!resp.ok || !resp.json || !Array.isArray(resp.json.data)) {
-        modelsLoaded = false;
         $('model_name').innerHTML = '<option value="">— API Key 校验失败 —</option>';
         setModelGate('(Key 无效或加载失败: HTTP ' + (resp.ok ? '格式' : 'status') + ')', true);
         showConfigStatus('模型列表加载失败,请检查 API Key', true);
@@ -159,13 +176,16 @@ function loadModels() {
         return;
       }
       var relayIds = resp.json.data
-        .map(function (m) { return String((m && m.id) || '').trim(); })
+        .map(function (m) {
+          var id = String((m && m.id) || '').trim();
+          if (id && supportsChatFast(id, m.service_tiers)) fastChatModels.add(id);
+          return id;
+        })
         .filter(Boolean);
       // 规范化:仅剔除网关返回的非法裸名(如 speech-02),不额外合并模型 ——
       // 分组支持哪些模型完全由中转站 /v1/models 决定
       var ids = normalizeModelIds(relayIds);
       if (!ids.length) {
-        modelsLoaded = false;
         $('model_name').innerHTML = '<option value="">— 该 Key 无可用模型 —</option>';
         setModelGate('(上游未开放任何模型)', true);
         showConfigStatus('该 API Key 没有可用模型', true);
@@ -191,7 +211,8 @@ function loadModels() {
       refreshForm();
     })
     .catch(function (e) {
-      modelsLoaded = false;
+      if (version !== catalogVersion) return;
+      resetModelCatalog();
       setModelGate('(模型加载失败: ' + e.message + ')', true);
       showConfigStatus('模型列表加载失败: ' + e.message, true);
     });
@@ -200,6 +221,21 @@ function loadModels() {
 function versionedBase(ver) { return apiBase().replace(/\/v\d+$/, '') + '/' + ver; }
 
 /* ================= 模型元信息 ================= */
+function supportsChatFast(model, tiers) {
+  var id = model.toLowerCase().replace(/^openai\//, '').replace(/[_\s-]+/g, '-').replace(/^gpt5/, 'gpt-5');
+  if (!/^gpt-\d/.test(id)) return false;
+  if (Array.isArray(tiers)) {
+    return tiers.some(function (tier) {
+      var value = typeof tier === 'string' ? tier : tier && tier.id;
+      return value === 'priority' || value === 'fast';
+    });
+  }
+  // 常规 /v1/models 只有模型名。保守匹配有 Fast 费率的型号，跳过 mini、nano 和 pro。
+  return /^gpt-5\.(?:4|5|6(?:-(?:sol|terra|luna))?)(?:-(?:none|minimal|low|medium|high|xhigh|max|openai-compact|\d{4}-\d{2}-\d{2}))?$/.test(id)
+    || /^gpt-6(?:$|-astra(?:-|$))/.test(id)
+    || /^gpt-6(?:-(?:sol|luna)|\.1-(?:sol|terra)|\.2-(?:sol|astra)|\.3-astra)(?:-(?:none|minimal|low|medium|high|xhigh|max|openai-compact))?$/.test(id)
+    || /^gpt-6\.3-astra-\d{4}-\d{2}-\d{2}$/.test(id);
+}
 function modelCategory(model) {
   if (/^image-/.test(model)) return 'image';
   if (/^MiniMax-Hailuo|^MiniMax-H3|^video-/.test(model)) return 'video';
@@ -608,6 +644,7 @@ function updateRefDisplay() {
 /* ================= 表单切换 ================= */
 function refreshForm() {
   var model = $('model_name').value;
+  resetChatTier();
   var cat = modelCategory(model);
   var ver = cat === 'video' ? videoApiVersion(model) : '';
   var labels = { chat: '对话', image: '文生图', video: '视频', tts: '语音合成', music: '音乐生成' };
@@ -748,6 +785,11 @@ function runChat(model) {
     max_tokens: maxTokens,
     temperature: temperature
   };
+  var tier = $('service_tier').value;
+  if (fastChatModels.has(model) && (tier === 'default' || tier === 'priority')) {
+    body.service_tier = tier;
+    histInput.service_tier = tier;
+  }
   setBusy(true);
   showLoading('对话中...');
   /* 对话走 sub2api 统一 /chat/completions(跨平台:openai / anthropic 等
@@ -775,7 +817,7 @@ function runChat(model) {
       var text = (resp.json.choices && resp.json.choices[0] && resp.json.choices[0].message && resp.json.choices[0].message.content) || '(空响应)';
       var usage = resp.json.usage || {};
       showResult('<div class="result-success-text">' + escHtml(text) + '</div>'
-        + '<div class="result-meta">model: <code>' + escHtml(model) + '</code> · tokens: <code>' + (usage.total_tokens || '-') + '</code> (in ' + (usage.prompt_tokens || 0) + ' / out ' + (usage.completion_tokens || 0) + ')</div>');
+        + '<div class="result-meta">model: <code>' + escHtml(model) + '</code>' + requestedTierLabel(histInput) + ' · tokens: <code>' + (usage.total_tokens || '-') + '</code> (in ' + (usage.prompt_tokens || 0) + ' / out ' + (usage.completion_tokens || 0) + ')</div>');
       addHistory({
         id: histId(), ts: Date.now(), model: model, category: 'chat',
         input: histInput,
@@ -1262,12 +1304,19 @@ function loadRecord(r) {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+// 历史记录仅展示当时的请求档位，避免切换 Key 后自动恢复付费选项。
+function requestedTierLabel(input) {
+  if (input && input.service_tier === 'priority') return ' · 请求档位 Fast';
+  if (input && input.service_tier === 'default') return ' · 请求档位 标准';
+  return '';
+}
 function buildResultHTML(r) {
   if (r.category === 'chat') {
     var m = r.result.meta || {};
     return '<div class="result-success-text">' + escHtml(r.result.text || '') + '</div>'
       + '<div class="result-meta">'
       + 'model: <code>' + escHtml(r.model) + '</code>'
+      + requestedTierLabel(r.input)
       + (m.tokens ? ' · tokens: <code>' + m.tokens + '</code> (in ' + (m.prompt_tokens || 0) + ' / out ' + (m.completion_tokens || 0) + ')' : '')
       + ' · <span style="color:#52c41a">来自历史记录</span></div>';
   }
@@ -1336,6 +1385,11 @@ function buildResultHTML(r) {
 
 /* ================= 初始化 ================= */
 loadConfig();
+$('api_key').oninput = function () {
+  resetModelCatalog();
+  setModelGate('(请保存并加载模型)', true);
+  showConfigStatus('');
+};
 $('btn_save_config').onclick = saveConfig;
 $('btn_clear_config').onclick = clearConfig;
 $('model_name').onchange = refreshForm;

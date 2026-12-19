@@ -38,12 +38,13 @@
 | GET  | `/api/relay/activity` | ✅ | 中转站实时调度快照(占用/排队 + 近跑模型,代理中转站 `/api/user-activity-snapshot`,10s 缓存);`SUB2API_BASE_URL` 未配置时返回 404 |
 | GET  | `/api/relay/usage` | ✅ | 中转站今日用量榜单(站内 + 外部资源合并、按模型明细,代理 `/api/user-usage-snapshot`,4 分钟缓存,`force=1` 旁路);`SUB2API_BASE_URL` 未配置时返回 404 |
 | GET | `/api/relay/accounts?page=1&search=…` | ✅ | 分页列出可导入的中转站账号，仅返回展示字段与导入状态 |
-| GET / POST | `/api/relay/subscriptions` | ✅ | 列出本地监控关联 / 添加 `{id,isPublic?}`（默认私有，重复添加不改变可见性） |
+| GET / POST | `/api/relay/subscriptions` | ✅ | 列出本地监控关联 / 添加 `{id,isPublic?}`（默认私有，重复添加不改变可见性）。GET 带 `?fast=1` 时从中转站读取支持账号的 `autoFast` 和 `canWriteAutoFast`，缺失表示状态未知 |
+| PUT | `/api/relay/subscriptions/:id/fast` | ✅ | 单独提交 `{"enabled":true}` 或 `{"enabled":false}`，按已导入的 OpenAI 账号 ID 更新中转站。要求受限密钥有 `accounts.fast.write`。成功返回已确认的 `{enabled}`，不修改本地关联、权重或计费倍率 |
 | PATCH / DELETE | `/api/relay/subscriptions/:id` | ✅ | 更新本地可见性 `{isPublic}`、OpenAI OAuth 套餐登记 `{planType}`（`null` 清空）或权重配置 `{weightConfig}`（`null` 重置）/ 解除监控关联，不修改中转站账号 |
 | PUT | `/api/relay/subscriptions/weight/:key` | ✅ | 按监控标识 `{key}` 保存导入订阅的权重配置，body `{weightConfig:{defaultWeight?,strategy?,value?}}`（`null` 重置为默认权重）；看板项不暴露中转站账号 ID，故卡片胶囊走此接口 |
 | GET | `/api/relay/subscriptions/usage` | 可选密码 | 已导入订阅的窗口用量，游客只能读取公开项；`force=1` 仅管理员可请求立即补读 |
 | POST | `/api/relay/subscriptions/refresh` | ✅ | 按本地监控标识 `{key}` 刷新单卡，合并短时间内的重复请求 |
-| GET | `/api/relay/subscriptions/telemetry` | ✅ | 启用后，按监控标识返回已授权账号的调度并发、权重、优先级和今日 Token；不返回中转站账号 ID |
+| GET | `/api/relay/subscriptions/telemetry` | ✅ | 启用后，按监控标识返回已授权账号的调度并发、权重、优先级和今日 Token。已开启自动 Fast 时附带 `autoFast: true`，不返回中转站账号 ID |
 | GET  | `/api/credentials` | ✅ | 凭证导出(按平台返回 `{账号名: 凭证}`,供中转站外部渠道同步登录态);**默认关闭**,`.env` 配置 `CREDENTIALS_EXPORT=1` 后才注册 |
 
 ## 权重接口(`/api/weights`)

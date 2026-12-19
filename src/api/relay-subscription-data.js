@@ -26,6 +26,10 @@ function supportsRegisteredPlan(account) {
     return account.platform === 'openai' && account.type === 'oauth';
 }
 
+function supportsAutoFast(account) {
+    return account.platform === 'openai' && ['oauth', 'setup-token', 'apikey'].includes(account.type);
+}
+
 function isId(value) {
     return Number.isSafeInteger(value) && value > 0;
 }
@@ -80,4 +84,4 @@ function quotaWindows(usage, platform) {
     return WINDOW_KEYS.map(key => quotaWindow(key, usage[key], platform)).filter(Boolean);
 }
 
-module.exports = { isId, isSubscriptionKey, accountMetadata, importRecord, quotaWindows, registeredPlanLabel, supportsRegisteredPlan, OPENAI_PLAN_LABELS, hasUnlimitedFiveHour, weightConfigRecord };
+module.exports = { isId, isSubscriptionKey, accountMetadata, importRecord, quotaWindows, registeredPlanLabel, supportsRegisteredPlan, supportsAutoFast, OPENAI_PLAN_LABELS, hasUnlimitedFiveHour, weightConfigRecord };

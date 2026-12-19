@@ -105,6 +105,8 @@ body {
 }
 .field-hint { font-size: 11.5px; color: #8a91a8; line-height: 1.6; }
 .field-hint a { color: #4f46e5; text-decoration: none; }
+#service_tier_field { flex: 0 1 240px; }
+#service_tier_hint { margin-top: 8px; color: #59637a; font-size: 12px; }
 
 /* 只读参考图引用 */
 #ref_display {
@@ -484,6 +486,8 @@ body {
 .hidden { display: none !important; }
 
 @media (max-width: 720px) {
+  .config-actions { flex-wrap: wrap; }
+  #service_tier_field { flex: 1 1 220px; }
   .container { padding: 14px 12px 60px; }
   .card { padding: 16px 14px; }
   .hist-meta { min-width: 0; flex-direction: column; align-items: flex-start; gap: 3px; }

@@ -34,6 +34,8 @@
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `SUB2API_BASE_URL` | 空(不启用) | sub2api 中转站地址;配置后启用容量胶囊与实时调度/今日Token 面板(需中转站具备 weight-snapshot / user-activity-snapshot / user-usage-snapshot 快照端点,lwsub2api 分支提供) |
+| `SUB2API_ACCOUNTS_BASE_URL` | 复用 HTTPS 中转站地址 | 可单独配置经过证书验证的 HTTPS 账号接口基址，供导入订阅、查询额度和设置自动 Fast 使用 |
+| `SUB2API_ADMIN_API_KEY` | 空 | 服务端受限管理密钥。监控使用 `accounts.read` 和 `accounts.usage.read`。允许[按账号设置自动 Fast](relay-integration.md#按上游账号开启-codex-自动-fast) 时，另授予目标范围 `accounts.fast.write` |
 | `RELAY_SNAPSHOT_TOKEN` | 空 | 中转站用户活动快照门禁,与中转站 `ACTIVITY_SNAPSHOT_TOKEN` 一致;留空表示中转站未开启门禁 |
 | `MODELS_GATEWAY_URL` | 空(不启用) | 模型调用页(`models.html`)网关地址(OpenAI 兼容入口,含 `/v1`);配置后页面可用,留空禁用 |
 | `CREDENTIALS_EXPORT` | 空(关闭) | 凭证导出接口 `/api/credentials` 开关(供中转站外部渠道同步登录态),接受 `1/true/yes`;留空则路由不注册 |
