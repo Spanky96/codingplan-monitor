@@ -73,6 +73,29 @@ test('export clamps legacy plans to the GLM safety ceiling immediately', () => {
     assert.equal(service.controls(state,now).A.concurrency,4);
     state.config.accounts[0].maxConcurrency=1; assert.equal(service.controls(state,now).A.concurrency,1);
 });
+test('first scheduler cycle after a GLM window reset rechecks official usage before the normal cache TTL', async t => {
+    const { now } = fixture();
+    // Keep the test isolated from card inventory and network requests.
+    fs.writeFileSync(process.env.ACCOUNTS_FILE, JSON.stringify({ accounts: [
+        { name: 'A', platform: 'glm', resetCards: { checkedAt: now, cards: [] } }
+    ] }));
+    const refresh = t.mock.method(cache, 'ensureUsageFetch', async (a, index, force) => {
+        assert.equal(force, true);
+        const old = cache.getCachedLastKnown(index);
+        cache.setCache(index, { ...old, cachedAt: Date.now() });
+    });
+    await service.cycle({ preview: true });
+    assert.equal(refresh.mock.callCount(), 0);
+    for (const unit of [3, 6]) {
+        refresh.mock.resetCalls();
+        cache.setCache(0, { name: 'A', platform: 'glm', success: true, cachedAt: now - 15000,
+            data: { limits: [{ unit, percentage: 4, nextResetTime: now - 5000 }] } });
+        await service.cycle({ preview: true });
+        assert.equal(refresh.mock.callCount(), 1);
+        await service.cycle({ preview: true });
+        assert.equal(refresh.mock.callCount(), 1, 'post-reset reading is already current');
+    }
+});
 test('reset inventory counts valid cards across all accounts, independent of spending permission', () => {
     const {now,state}=fixture();
     state.config.accounts.push({name:'placeholder',role:'paid',unmetered:false});

@@ -2,7 +2,7 @@
 const config = require('../config');
 const store = require('./store');
 const glmModels = require('./glm-model-policy');
-const { plan, paidBalance, windowsOf, validCards, EXHAUSTED } = require('./planner');
+const { plan, paidBalance, windowsOf, needsResetReading, validCards, EXHAUSTED } = require('./planner');
 const { readAccounts } = require('../api/accounts');
 const cache = require('../api/cache');
 const { concurrencyCeiling, resetAllowed } = require('./adaptation');
@@ -207,7 +207,11 @@ async function cycle({ preview = false } = {}) {
             while (cursor < jobs.length) {
                 const { a, i } = jobs[cursor++];
                 const u = cache.getCachedLastKnown(i);
-                if (names.has(a.name) && (!u || u.name !== a.name || Date.now() - u.cachedAt >= 60000 || (state.pendingResets || {})[a.name])) {
+                // 窗口刚重置时，即使上一读数还不到一分钟，也先向官方确认再计算权重。
+                const now = Date.now();
+                if (names.has(a.name) && (!u || u.name !== a.name || now - u.cachedAt >= 60000 ||
+                    (state.pendingResets || {})[a.name] ||
+                    ((a.platform || 'glm') === 'glm' && needsResetReading(windowsOf(u), u.cachedAt, now)))) {
                     try { await cache.ensureUsageFetch(a, i, true); } catch (_) { /* stale data becomes weight zero */ }
                 }
                 const p = state.config.accounts.find(p => p.name === a.name);

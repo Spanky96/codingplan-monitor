@@ -46,6 +46,9 @@ function windowsOf(usage) {
         resetAt: timestamp(w.resetMs), hours: w.periodMs / HOUR
     }));
 }
+function needsResetReading(windows, cachedAt, now) {
+    return windows.some(w => Number.isFinite(w.resetAt) && w.resetAt <= now && cachedAt <= w.resetAt);
+}
 function validCards(account, now) {
     return ((account.resetCards || {}).cards || []).filter(c =>
         c.recordId && ['week', 'fiveHour'].includes(c.type) && timestamp(c.expireTime) > now
@@ -127,7 +130,7 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
             return stop('stale', '缺少可信的额度窗口');
         }
         // Do not infer a reset from the clock alone: wait for a new upstream reading.
-        if (ws.some(w => Number.isFinite(w.resetAt) && w.resetAt <= now && cached.cachedAt <= w.resetAt)) {
+        if (needsResetReading(ws, cached?.cachedAt, now)) {
             return stop('refreshing', '已到重置时刻，等待官方额度确认');
         }
         // A manual burn runs ahead by request; it is no sign that the pool is overdrawn.
@@ -354,4 +357,4 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
     } };
 }
 
-module.exports = { paidBalance, plan, windowsOf, validCards, timestamp, EXHAUSTED };
+module.exports = { paidBalance, plan, windowsOf, needsResetReading, validCards, timestamp, EXHAUSTED };
