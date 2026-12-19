@@ -16,18 +16,19 @@ const details = [5, 4, 5, 5, 4, 5, 3, 3, 3, 2, 2, 1, 1, 0].flatMap((n, i) =>
   Array.from({ length: n }, (_, j) => {
     const highUsage = i < 5 && j === 0;
     const dailyTokens = highUsage ? Math.round(1800000000 / (1 + i)) : Math.round(70000000 / (i + j + 1));
-    return { account: targets[i].name, highUsage, dailyTokens, todayTokens: Math.round(dailyTokens * 0.7),
-      role: i === 3 || (i % 2 && j === 2) ? 'pinned' : highUsage ? 'high' : 'low' };
+    return { account: targets[i].name, highUsage, dailyTokens, todayTokens: j || i >= 4 ? 0 : Math.round(dailyTokens * 0.7),
+      role: i === 3 || (i === 1 && highUsage) || (i % 2 && j === 2) ? 'pinned' : highUsage ? 'high' : 'low' };
   })).map((v, i) => ({ ...v, ip: `192.0.2.${i + 1}`, requests: 1500 - i * 23,
     label: i === 2 ? 'research-team@example.test' : i === 37 ? '秦<乐> & "明"' : names[i] || `user${i}@example.test` }));
 const unassigned = ['编组已满', '非公司网段', '访问次数过少', '访客未满一天'].map((reason, i) =>
-  ({ reason, eligible: i === 0, label: `访客${i + 1}`, ip: `198.51.100.${i + 1}`, dailyTokens: 5200, requests: 10 }));
+  ({ reason, eligible: i === 0, manualEligible: i >= 2, label: `访客${i + 1}`, ip: `198.51.100.${i + 1}`,
+    dailyTokens: 5200, todayTokens: i === 3 ? 100 : 0, requests: 10 }));
 
 async function verify() {
   const out = process.argv[2];
   if (out) fs.mkdirSync(out, { recursive: true });
   const app = express(), writes = [], errors = [];
-  let browser, rejectNext = false;
+  let browser, rejectNext = false, confirmNext = false, todayPriority = null, todayPriorityError = '';
   const summary = { bound: details.length, visitors: details.length + 1, targets: targets.length };
   app.use((req, res, next) => {
     res.set('Content-Security-Policy', "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'");
@@ -39,12 +40,20 @@ async function verify() {
     if (req.get('X-Auth-Password') !== 'fixture') return res.sendStatus(401);
     if (req.method === 'GET') return res.json({
       success: true, relayConfigured: true, autoEnabled: true, intervalHours: 24, targets,
+      todayPriority, todayPriorityError, usageUpdatedAt: Date.now(),
       config: { maxCohort: 5, windowDays: 7, highDailyTokens: 20000, minVisits: 5, companyPrefixes: [] },
       current: { details, unassigned, summary }, lastRunAt: Date.now(), lastPushedAt: Date.now(), nextRunAt: Date.now() + 86400000,
       history: [{ at: Date.now(), note: '完成自动分配', summary }]
     });
     writes.push([req.path, req.body]);
     if (rejectNext) { rejectNext = false; return res.status(409).json({ error: '模拟推送失败' }); }
+    if (confirmNext) {
+      confirmNext = false;
+      return res.status(409).json({ error: '最新快照要求确认', requiresRiskConfirmation: true });
+    }
+    if (req.path === '/affinity/today') {
+      todayPriority = req.body.account ? { account: req.body.account, expiresAt: Date.now() + 3600000 } : null;
+    }
     if (req.path === '/affinity/pin') {
       const v = details.find(v => v.ip === req.body.ip);
       if (!v) return res.sendStatus(400);
@@ -154,19 +163,86 @@ async function verify() {
     await page.waitForSelector('#affinityEditor[open]', { hidden: true });
     await click('[data-tab=shared]');
     assert.equal(await page.$$eval('.af-person', els => els.length), unassigned.length);
-    assert.equal(await page.$$eval('.af-user:disabled', els => els.length), 3);
+    assert.equal(await page.$$eval('.af-user:disabled', els => els.length), 1);
 
     await checkLayout('shared');
     await drag('.af-person:first-child', '.af-index button:first-child', targets[0]);
     await click('[data-af=cancel]');
     assert.equal(writes.length, 4);
-    await click('[data-tab=all]');
+    await click('[data-tab=today]');
+    assert.equal(await page.$$eval('.af-person', els => els.length),
+      details.concat(unassigned).filter(v => v.todayTokens > 0).length);
+    assert.ok(await page.$(`.af-grid [data-group="${targets[11].name}"] .af-free`));
+    await checkLayout('today');
+    await click('.af-person[data-ip="198.51.100.4"] .af-user');
+    await page.select('#afTarget', targets[11].name);
+    const risk = async pattern => {
+      assert.match(await page.$eval('.af-risk', el => el.innerText), pattern);
+      assert.equal(await page.$eval('[data-af=save]', el => el.disabled), true);
+      await click('#afConfirmRisk');
+      assert.equal(await page.$eval('[data-af=save]', el => el.disabled), false);
+    };
+    await risk(/自动分配/);
+    await click('[data-af=cancel]');
+    const mainRow = `.af-person[data-ip="${details[0].ip}"]`;
+    const target = targets[11];
+    await drag(mainRow, '.af-index button:nth-child(12)', target);
+    await checkLayout('risk');
+    await risk(/冷静/);
+    await page.select('#afTarget', targets[1].name);
+    await risk(/固定.*主用户/);
+    await page.select('#afTarget', target.name);
+    await risk(/冷静/);
+    await save('/affinity/pin', { ip: details[0].ip, account: target.name, confirmRisk: true });
+    await page.waitForSelector(`.af-group[data-group="${target.name}"] .af-pinned`);
+    assert.equal(await page.$eval('[data-tab=today]', el => el.getAttribute('aria-pressed')), 'true');
+
+    await click('[data-af=jump]:first-child');
+    await click(row + ' .af-user');
+    await page.select('#afTarget', targets[2].name);
+    confirmNext = true;
+    await click('[data-af=save]');
+    await page.waitForSelector('#afConfirmRisk', { visible: true });
+    await risk(/最新快照要求确认/);
+    await save('/affinity/pin', { ip, account: targets[2].name, confirmRisk: true });
+    await verifyBinding(2, true);
+    await click(row + ' [data-af=pin]');
+    await save('/affinity/pin', { ip, account: null });
+    await verifyBinding(0, false);
+
+    const priority = '.af-group:nth-child(12) [data-af=priority]';
+    await click(priority);
+    assert.match(await page.$eval('#affinityEditor', el => el.innerText), /北京时间/);
+    await click('[data-af=cancel]');
+    assert.equal(todayPriority, null);
+    await click(priority);
+    rejectNext = true;
+    await click('[data-af=save]');
+    await page.waitForSelector('#affinityEditor[open] .af-error:not(:empty)', { visible: true });
+    assert.equal(todayPriority, null);
+    await save('/affinity/today', { account: target.name });
+    assert.ok((await page.$eval('.af-priority-banner', el => el.innerText)).includes(target.name));
+    assert.equal(await page.$eval(priority, el => el.getAttribute('aria-pressed')), 'true');
+    await checkLayout('priority');
+    await click('.af-priority-banner [data-af=priority]');
+    await save('/affinity/today', { account: null });
+    assert.equal(await page.$('.af-priority-banner'), null);
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'affinityBtn');
     assert.equal(await page.$eval('#affinityBody', el => el.innerHTML), '');
     await page.setViewport({ width: 1024, height: 768 });
+    todayPriorityError = '优先状态读取失败';
     await open();
+    assert.ok((await page.$eval('.af-alert', el => el.innerText)).includes(todayPriorityError));
+    assert.equal(await page.$('[data-af=priority]:enabled'), null);
     await checkLayout('tablet');
+    todayPriorityError = '';
+    todayPriority = { account: target.name, expiresAt: Date.now() + 1500 };
+    await open();
+    assert.ok(await page.$('.af-priority-banner'));
+    await page.waitForSelector('.af-priority-banner', { hidden: true });
+    assert.equal(await page.$eval(priority, el => el.getAttribute('aria-pressed')), 'false');
+    todayPriority = { account: targets[6].name, expiresAt: Date.now() + 3600000 };
     await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
     await open();
     await checkLayout('mobile');
@@ -185,7 +261,7 @@ async function verify() {
     await page.setViewport({ width: 320, height: 650, isMobile: true, hasTouch: true });
     await checkLayout('narrow');
     assert.deepEqual(errors, []);
-    console.log('通过亲和看板验证（拖放、点选、解除固定、重排、失败回退、三主题与手机布局）');
+    console.log('通过亲和看板验证（拖放、风险确认、今日访客、今日优先、解除固定、重排、失败回退、三主题与手机布局）');
   } finally {
     await browser?.close();
     server.close();

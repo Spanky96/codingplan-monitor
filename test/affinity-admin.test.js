@@ -31,9 +31,9 @@ test.after(() => {
     global.fetch = localFetch;
     fs.rmSync(dir, { recursive: true, force: true });
 });
-const pin = (ip, account) => localFetch('http://127.0.0.1:' + server.address().port + '/api/affinity/pin', {
+const pin = (ip, account, confirmRisk) => localFetch('http://127.0.0.1:' + server.address().port + '/api/affinity/pin', {
     method: 'POST', headers: { 'X-Auth-Password': 'test-pin', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ip, account })
+    body: JSON.stringify({ ip, account, confirmRisk })
 });
 const A = 'glm-A', B = 'glm-B', C = 'glm-C';
 const accounts = names => fs.writeFileSync(process.env.ACCOUNTS_FILE, JSON.stringify({ accounts: names.map(name =>
@@ -133,6 +133,85 @@ test('manual moves enforce activity, target, risk, primary and pinned capacity c
     assert.equal(pushes.length, 4);
 });
 
+test('admins can confirm high usage on a calm or watch account and keep the pin across rebalancing', async () => {
+    const target = 'glm12-包子强';
+    accounts([A, B, { name: target, risk: { level: 3, checkedAt: Date.now() } },
+        { name: C, risk: { level: 9, checkedAt: Date.now() } }]);
+    const first = ips[0].ip;
+    for (const flag of [undefined, false, 'true', 1]) {
+        const response = await pin(first, target, flag);
+        assert.equal(response.status, 409);
+        const body = await response.json();
+        assert.equal(body.requiresRiskConfirmation, true);
+        assert.match(body.error, /冷静/);
+    }
+    assert.equal(pushes.length, 0);
+    assert.equal((await pin(first, target, true)).status, 200);
+    assert.deepEqual(pushes.at(-1)[first], [target]);
+    const { plan } = await affinity.recompute();
+    assert.deepEqual(plan.bindings[first], [target]);
+    assert.equal(plan.details.find(d => d.ip === first).role, 'pinned');
+    assert.equal((await pin(first, C)).status, 409);
+    assert.equal((await pin(first, C, true)).status, 200);
+    assert.deepEqual(affinity.overview().pins, { [first]: C });
+    assert.equal((await pin(first, null)).status, 200);
+    assert.deepEqual(affinity.overview().pins, {});
+    assert.ok([A, B].includes(pushes.at(-1)[first][0]));
+});
+
+test('confirmed high users may share a group with other pins, replacing automatic visitors only', async () => {
+    const [first, second, third] = ips.map(v => v.ip);
+    await affinity.setPin(first, A);
+    const denied = await pin(second, A);
+    assert.equal(denied.status, 409);
+    assert.equal((await denied.json()).requiresRiskConfirmation, true);
+    assert.equal((await pin(second, A, true)).status, 200);
+    const { plan } = await affinity.recompute();
+    assert.equal(plan.details.filter(v => v.account === A).length, 3);
+    assert.deepEqual(plan.details.filter(v => v.account === A && v.highUsage).map(v => v.ip), [first, second]);
+    assert.equal((await pin(third, A)).status, 200);
+    const before = fs.readFileSync(stateFile, 'utf8');
+    const sent = pushes.length;
+    accounts([A, B, { name: 'frozen', risk: { level: 4 } }]);
+    ips.push({ ...guest(8), ip: '192.168.0.8' });
+    for (const [ip, account] of [
+        [first, 'frozen'], [first, 'missing'], ['10.0.0.8', B], ['192.168.0.8', B], ['10.0.0.4', A]
+    ]) {
+        const invalid = await pin(ip, account, true);
+        assert.equal(invalid.status, 409);
+        assert.equal((await invalid.json()).requiresRiskConfirmation, undefined);
+    }
+    assert.equal(pushes.length, sent);
+    assert.equal(fs.readFileSync(stateFile, 'utf8'), before);
+});
+
+test('new and low-activity visitors stay in the pool unless explicitly pinned from a valid snapshot', async () => {
+    const newcomer = { ...guest(1), first_seen: new Date(Date.now() - 60000).toISOString() };
+    const occasional = { ...guest(2), requests: 1 };
+    ips = [newcomer, occasional, { ...guest(3), ip: '192.168.0.3' }, { ...guest(4), ip: '10.invalid' }];
+    const { plan } = await affinity.recompute();
+    assert.deepEqual(plan.bindings, {});
+    assert.deepEqual(plan.unassigned.map(v => v.eligible), [false, false, false, false]);
+    assert.deepEqual(plan.unassigned.map(v => v.manualEligible), [true, true, false, false]);
+    const denied = await pin(newcomer.ip, A);
+    assert.equal(denied.status, 409);
+    assert.equal((await denied.json()).requiresRiskConfirmation, true);
+    assert.equal((await pin(occasional.ip, B, 'true')).status, 409);
+    assert.equal((await pin(newcomer.ip, A, true)).status, 200);
+    assert.equal((await pin(occasional.ip, B, true)).status, 200);
+    const rebalanced = await affinity.recompute();
+    assert.deepEqual(rebalanced.plan.bindings, { [newcomer.ip]: [A], [occasional.ip]: [B] });
+    assert.ok(rebalanced.plan.details.every(d => d.role === 'pinned' && d.highUsage && !d.eligible));
+    assert.equal((await pin(occasional.ip, null)).status, 200);
+    assert.deepEqual(pushes.at(-1), { [newcomer.ip]: [A] });
+    ips.shift();
+    assert.equal((await pin(newcomer.ip, B, true)).status, 409);
+    await affinity.recompute();
+    assert.deepEqual(affinity.overview().pins, {});
+    ips.unshift(newcomer);
+    assert.deepEqual((await affinity.recompute()).plan.bindings, {});
+});
+
 test('a failed push leaves the last working preferences intact and queued moves use the latest state', async () => {
     await affinity.setPin('10.0.0.3', B);
     const before = fs.readFileSync(stateFile, 'utf8');
@@ -160,4 +239,16 @@ test('unchanged bindings still refresh usage and invalidated pins cannot reappea
     assert.match(affinity.overview().current.droppedPins[0].reason, /冻结|移除/);
     accounts([A, B]);
     assert.equal((await affinity.recompute()).plan.summary.pinned, 0);
+});
+
+test('background refresh keeps eligible groups, explicit rebalance can reorder them', async () => {
+    const { plan } = await affinity.recompute();
+    const original = plan.bindings;
+    [ips[0].total_tokens, ips[1].total_tokens] = [ips[1].total_tokens, ips[0].total_tokens];
+    const refreshed = await affinity.recompute();
+    assert.deepEqual(refreshed.plan.bindings, original);
+    assert.equal(refreshed.pushed, false);
+    const rebuilt = await affinity.recompute({ force: true });
+    assert.deepEqual(rebuilt.plan.bindings[ips[0].ip], original[ips[1].ip]);
+    assert.deepEqual(rebuilt.plan.bindings[ips[1].ip], original[ips[0].ip]);
 });

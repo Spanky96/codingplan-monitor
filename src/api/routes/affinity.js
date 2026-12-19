@@ -8,10 +8,19 @@ var { checkAuth } = require('../auth');
 module.exports = function(app) {
     var affinity = require('../affinity');
 
-    app.get('/api/affinity', checkAuth, function(req, res) {
+    app.get('/api/affinity', checkAuth, async function(req, res) {
         try {
-            res.set('Cache-Control', 'private, no-store').json({ success: true, ...affinity.overview() });
+            res.set('Cache-Control', 'private, no-store').json({ success: true, ...await affinity.liveOverview() });
         } catch (err) { res.status(500).json({ error: err.message }); }
+    });
+
+    app.post('/api/affinity/today', jsonParser, checkAuth, async function(req, res) {
+        try {
+            var todayPriority = await affinity.setTodayPriority(req.body?.account);
+            res.json({ success: true, todayPriority });
+        } catch (err) {
+            res.status(err instanceof affinity.PinError ? err.statusCode : 500).json({ error: err.message });
+        }
     });
 
     app.post('/api/affinity/recompute', checkAuth, async function(req, res) {
@@ -23,12 +32,13 @@ module.exports = function(app) {
 
     app.post('/api/affinity/pin', jsonParser, checkAuth, async function(req, res) {
         try {
-            var ip = (req.body || {}).ip;
-            var account = (req.body || {}).account;
-            var result = await affinity.setPin(typeof ip === 'string' ? ip.trim() : ip, account);
+            var { ip, account, confirmRisk } = req.body || {};
+            var result = await affinity.setPin(typeof ip === 'string' ? ip.trim() : ip, account, confirmRisk);
             res.json({ success: true, pinned: !!account, changed: result.changed, pushed: result.pushed, summary: result.plan.summary });
         } catch (err) {
-            res.status(err instanceof affinity.PinError ? err.statusCode : 500).json({ error: err.message });
+            res.status(err instanceof affinity.PinError ? err.statusCode : 500).json({
+                error: err.message, requiresRiskConfirmation: err.requiresRiskConfirmation
+            });
         }
     });
 };

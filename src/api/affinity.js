@@ -61,12 +61,12 @@ function pinsOf(state) {
 
 // ============ 快照拉取 ============
 
-async function fetchIpUsageSnapshot() {
+async function fetchIpUsageSnapshot(timeoutMs = 15000) {
     if (!config.relayEnabled) throw new Error('未配置 SUB2API_BASE_URL,亲和分配不可用');
     // limit 拉高到 2000;达到上限时 computeAssignment 会标记快照可能被截断
     var url = config.sub2apiBaseUrl + '/api/ip-usage-snapshot?days=' + windowDays + '&limit=2000';
     if (config.relaySnapshotToken) url += '&token=' + encodeURIComponent(config.relaySnapshotToken);
-    var envelope = await httpGetJSON(url, 15000);
+    var envelope = await httpGetJSON(url, timeoutMs);
     if (!envelope || envelope.code !== 0 || !envelope.data || !Array.isArray(envelope.data.ips)) {
         throw new Error('中转站 IP 用量快照无效');
     }
@@ -79,11 +79,21 @@ function validIp(ip) {
     return typeof ip === 'string' && !ip.includes('%') && isIP(ip) !== 0;
 }
 
-// 每访客的日均用量与身份标签。公司网段 + 达到最小访问次数才参与绑定;
+// 手动和自动绑定都要求有效的访客地址，并遵守公司网段限制。
+function addressIssue(ip) {
+    if (!validIp(ip)) return 'IP 无效，走共享池';
+    if (companyPrefixes.length && !companyPrefixes.some(function(p) { return ip.startsWith(p); })) {
+        return '非公司网段，走共享池';
+    }
+    return '';
+}
+
+// 每访客的日均用量与身份标签。访问时长与次数门槛只约束自动分配。
 // 一个 IP 通常对应一名员工,主用户取请求最多的中转用户。
-function visitorOf(entry, now) {
+function visitorOf(entry, now = Date.now()) {
     var primary = (entry.users || [])[0] || {};
     var label = primary.username || primary.email || '';
+    var issue = addressIssue(entry.ip);
     var firstSeen = entry.first_seen ? Date.parse(entry.first_seen) : NaN;
     var seenDays = Math.max(1, Math.min(windowDays, Number.isFinite(firstSeen) ? Math.ceil((now - firstSeen) / 86400000) : windowDays));
     return {
@@ -93,15 +103,14 @@ function visitorOf(entry, now) {
         requests: entry.requests || 0,
         todayTokens: entry.today_tokens || 0,
         dailyTokens: Math.round((entry.total_tokens || 0) / seenDays),
-        ineligible: !validIp(entry.ip) ? 'IP 无效，走共享池'
-            : companyPrefixes.length && !companyPrefixes.some(function(p) { return entry.ip.startsWith(p); }) ? '非公司网段，走共享池'
-            : !Number.isFinite(firstSeen) || firstSeen > now - 24 * 3600000 ? '访客未满一天，观察后自动绑定'
-            : (entry.requests || 0) < minVisits ? '访问次数过少，走共享池' : ''
+        manualEligible: !issue,
+        ineligible: issue || (!Number.isFinite(firstSeen) || firstSeen > now - 24 * 3600000 ? '访客未满一天，观察后自动绑定'
+            : (entry.requests || 0) < minVisits ? '访问次数过少，走共享池' : '')
     };
 }
 
-// 目标账号:智谱个人版,按风控档位排序(干净优先;冻结不参与)。冷静/观测账号
-// 只接低用量访客,避免给受限账号加压、拖慢官方解除计时。
+// 目标账号:智谱个人版,按风控档位排序(干净优先;冻结不参与)。自动分配时
+// 冷静/观测账号只接低用量访客，管理员可确认风险后手动固定主用户。
 function targetAccounts(accounts, now) {
     var tierOrder = { clean: 0, watch: 1, calm: 2, frozen: 3 };
     var byName = new Map();
@@ -134,9 +143,8 @@ function markHighUsage(visitors, targets) {
 
 function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), previousBindings }) {
     var allVisitors = (snapshot.ips || []).map(function(entry) { return visitorOf(entry, now); });
-    var visitors = allVisitors.filter(function(v) { return !v.ineligible; });
+    var byIp = new Map(allVisitors.filter(function(v) { return v.manualEligible; }).map(function(v) { return [v.ip, v]; }));
     var targets = targetAccounts(accounts, now);
-    markHighUsage(visitors, targets);
     var byName = new Map();
     targets.forEach(function(t) {
         t.load = 0;
@@ -144,25 +152,32 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
         t.hasHigh = false;
         byName.set(t.name, t);
     });
-    var assigned = {};
+    var assigned = Object.create(null);
     function assign(v, target, role) {
         assigned[v.ip] = { account: target.name, role: role };
         target.load += v.dailyTokens;
         target.count += 1;
-        if (v.highUsage) target.hasHigh = true;
+        if (role === 'high') target.hasHigh = true;
     }
 
     // 已有固定先占位。新固定追加在最后，不得挤掉另一位已固定的访客。
     var droppedPins = [];
     Object.keys(pins).forEach(function(ip) {
         var target = byName.get(pins[ip]);
-        var visitor = visitors.find(function(v) { return v.ip === ip; });
+        var visitor = byIp.get(ip);
         var reason = !target ? '账号已移除、冻结或不存在'
             : !visitor ? '访客已不在快照中或不满足亲和条件'
             : target.count >= maxCohort ? '该账号的固定名额已满' : '';
         if (reason) droppedPins.push({ ip: ip, account: pins[ip], reason: reason });
         else assign(visitor, target, 'pinned');
     });
+
+    // 已确认的手动固定可保留低活跃访客。解除固定或固定失效后恢复自动门槛。
+    var visitors = allVisitors.filter(function(v) { return !v.ineligible || assigned[v.ip]; });
+    markHighUsage(visitors, targets);
+    for (var visitor of visitors) {
+        if (visitor.highUsage && assigned[visitor.ip]) byName.get(assigned[visitor.ip].account).hasHigh = true;
+    }
 
     // 正常重排先排主用户，再按档位和组内总负载分配其余访客。
     function fill(role, tiers) {
@@ -173,7 +188,7 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
             return high ? (t.hasHigh ? 0 : 1) : maxCohort - t.count;
         }
 
-        // 手动修改才传 previousBindings。先按档位预留原组名额，再分配空位，
+        // 手动修改和后台刷新保留已有分配。先按档位预留原组名额，再分配空位，
         // 避免跨档移动时逐档挤走无关访客。满组由日均较低的自动访客让位。
         if (previousBindings) {
             var remaining = pool.length;
@@ -210,15 +225,16 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
     var bindings = {}, details = [], unassigned = [];
     allVisitors.forEach(function(v) {
         var a = assigned[v.ip];
-        if (v.ineligible || !a) {
+        if (!a) {
             unassigned.push({ ip: v.ip, label: v.label, dailyTokens: v.dailyTokens, todayTokens: v.todayTokens,
-                requests: v.requests, eligible: !v.ineligible, highUsage: !!v.highUsage,
+                requests: v.requests, eligible: !v.ineligible, manualEligible: v.manualEligible, highUsage: !!v.highUsage,
                 reason: v.ineligible || (v.highUsage ? '高用量主位已满，走共享池' : '编组已满，走共享池') });
             return;
         }
         bindings[v.ip] = [a.account];
         details.push({
             ip: v.ip, account: a.account, role: a.role, highUsage: v.highUsage,
+            eligible: !v.ineligible, manualEligible: v.manualEligible,
             label: v.label, primaryUser: v.primaryUser,
             dailyTokens: v.dailyTokens, todayTokens: v.todayTokens, requests: v.requests,
             reason: a.role === 'pinned' ? '管理员固定'
@@ -270,9 +286,10 @@ async function pushAssignment(bindings) {
 }
 
 class PinError extends Error {
-    constructor(message, statusCode = 409) {
+    constructor(message, statusCode = 409, requiresRiskConfirmation) {
         super(message);
         this.statusCode = statusCode;
+        this.requiresRiskConfirmation = requiresRiskConfirmation;
     }
 }
 
@@ -280,12 +297,18 @@ function checkPin(edit, plan, targets) {
     var dropped = plan.droppedPins.find(function(p) { return p.ip === edit.ip; });
     if (dropped) throw new PinError(dropped.reason);
     var visitor = plan.details.find(function(d) { return d.ip === edit.ip; });
-    if (!visitor.highUsage) return;
-    var target = targets.find(function(t) { return t.name === edit.account; });
-    if (target.tier !== 'clean') throw new PinError('高用量访客只能固定到正常账号');
-    if (plan.details.some(function(d) {
-        return d.account === edit.account && d.ip !== edit.ip && d.highUsage && d.role === 'pinned';
-    })) throw new PinError('该账号已固定其他高用量访客');
+    var warnings = [];
+    if (!visitor.eligible) warnings.push('访客未满一天或访问次数不足');
+    if (visitor.highUsage) {
+        var target = targets.find(function(t) { return t.name === edit.account; });
+        if (target.tier !== 'clean') warnings.push('高用量访客将固定到' + (target.tier === 'calm' ? '冷静' : '观测') + '账号');
+        if (plan.details.some(function(d) {
+            return d.account === edit.account && d.ip !== edit.ip && d.highUsage && d.role === 'pinned';
+        })) warnings.push('该账号已固定其他高用量访客');
+    }
+    if (warnings.length && edit.confirmRisk !== true) {
+        throw new PinError(warnings.join('，') + '，请确认风险后再固定', 409, true);
+    }
 }
 
 // 所有改动先写临时文件。只有中转站确认后，固定关系和已生效的分配才一起对外可见。
@@ -301,7 +324,8 @@ async function runAssignment(force, edit) {
     var accounts = readAccounts();
     var now = Date.now();
     var previous = state.current && state.current.bindings;
-    var plan = computeAssignment({ snapshot, accounts, pins, now, previousBindings: edit && previous });
+    // 启动、周期刷新和拖动都尽量保留原组。只有管理员点“重新分配”才全面重排。
+    var plan = computeAssignment({ snapshot, accounts, pins, now, previousBindings: edit || !force ? previous : undefined });
     if (edit && edit.account) checkPin(edit, plan, targetAccounts(accounts, now));
 
     var changed = !isDeepStrictEqual(previous, plan.bindings);
@@ -351,10 +375,10 @@ function recompute({ force = false } = {}) {
     return enqueue(force);
 }
 
-async function setPin(ip, account) {
+async function setPin(ip, account, confirmRisk = false) {
     if (!validIp(ip)) throw new PinError('访客 IP 无效', 400);
     if (account !== null && (typeof account !== 'string' || !account.trim())) throw new PinError('账号名无效', 400);
-    return enqueue(true, { ip, account });
+    return enqueue(true, { ip, account, confirmRisk });
 }
 
 function start() {
@@ -382,6 +406,7 @@ function overview() {
     if (state.current) {
         var overflow = (state.current.unassigned || []).filter(function(v) {
             if (v.eligible == null) v.eligible = /^编组已满/.test(v.reason);
+            if (v.manualEligible == null) v.manualEligible = !addressIssue(v.ip);
             return v.eligible;
         });
         markHighUsage((state.current.details || []).concat(overflow), targets);
@@ -403,4 +428,71 @@ function overview() {
     };
 }
 
-module.exports = { start, recompute, setPin, overview, computeAssignment, fetchIpUsageSnapshot, PinError };
+// 今日优先只在中转站保存，和自动分配、手动固定互不覆盖。截止时间由中转站计算。
+async function todayRule(account) {
+    var write = account !== undefined;
+    try {
+        var res = await fetch(config.sub2apiBaseUrl + '/api/smart-scheduling/affinity/today', {
+            method: write ? 'POST' : 'GET',
+            headers: { 'X-Scheduler-Token': config.schedulerSyncToken, 'Content-Type': 'application/json' },
+            body: write ? JSON.stringify({ account: account || '' }) : undefined,
+            signal: AbortSignal.timeout(write ? 10000 : 3500)
+        });
+        var envelope = await res.json();
+        var rule = envelope?.data?.todayPriority;
+        if (res.ok && envelope.code === 0 && (rule === null ||
+            (typeof rule?.account === 'string' && rule.account && Number.isFinite(rule.expiresAt))) &&
+            (!write || (rule?.account ?? null) === account)) return rule;
+    } catch (_) { /* 不把上游响应或连接信息带给浏览器 */ }
+    throw new PinError(write ? '中转站未确认今日优先设置，请刷新核对' : '无法读取中转站的今日优先状态', 502);
+}
+
+async function setTodayPriority(account) {
+    if (!config.relayEnabled || !config.schedulerSyncToken) throw new PinError('尚未配置中转站');
+    if (account !== null) {
+        if (typeof account !== 'string' || !account.trim()) throw new PinError('账号名无效', 400);
+        if (!targetAccounts(readAccounts(), Date.now()).some(t => t.name === account)) {
+            throw new PinError('目标账号不存在、已冻结或不属于智谱个人账号');
+        }
+    }
+    return todayRule(account);
+}
+
+// 用量可以在两次重排之间变化。预览只更新访客指标和共享池，不推送也不移动已绑定访客。
+function refreshVisitorUsage(view, snapshot) {
+    var now = Date.now();
+    var plan = view.current;
+    var bound = new Map(plan.details.map(v => [v.ip, v]));
+    var previous = new Map((plan.unassigned || []).map(v => [v.ip, v]));
+    var unassigned = [];
+    for (var d of plan.details) d.todayTokens = 0;
+    for (var entry of snapshot.ips) {
+        var v = visitorOf(entry, now);
+        var metrics = { label: v.label, dailyTokens: v.dailyTokens, todayTokens: v.todayTokens,
+            requests: v.requests, eligible: !v.ineligible, manualEligible: v.manualEligible };
+        var detail = bound.get(v.ip);
+        if (detail) {
+            Object.assign(detail, metrics);
+        } else {
+            var old = previous.get(v.ip);
+            unassigned.push({ ip: v.ip, ...metrics, highUsage: false,
+                reason: v.ineligible || (old?.eligible && old.reason) || '等待下一次自动分配' });
+        }
+    }
+    plan.unassigned = unassigned;
+    markHighUsage(plan.details.concat(unassigned.filter(v => v.eligible)), view.targets);
+    view.usageUpdatedAt = now;
+}
+
+async function liveOverview() {
+    var view = { ...overview(), usageUpdatedAt: 0, todayPriority: null, todayPriorityError: '' };
+    await Promise.all([
+        view.relayConfigured && todayRule().then(rule => { view.todayPriority = rule; },
+            err => { view.todayPriorityError = err.message; }),
+        view.current?.bindings && fetchIpUsageSnapshot(3500).then(snapshot => refreshVisitorUsage(view, snapshot),
+            () => { /* 快照暂不可用时显示上次分配数据 */ })
+    ]);
+    return view;
+}
+
+module.exports = { start, recompute, setPin, setTodayPriority, overview, liveOverview, computeAssignment, fetchIpUsageSnapshot, PinError };

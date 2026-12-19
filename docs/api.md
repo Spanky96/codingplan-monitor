@@ -29,9 +29,10 @@
 | GET  | `/api/expire[/:index]` | - | 订阅到期时间(24 小时缓存) |
 | GET  | `/api/weights` | 可选密码 | 公开账号 token 分配权重(0~10,纯读缓存) |
 | GET | `/api/scheduler` | ✅ | 智能调度状态。`glmPrivateGroup` 返回匹配渠道数 `total` 和已配置排除的渠道数 `excluded`，缺少可用快照时为 `null` |
-| GET | `/api/affinity` | ✅ | 亲和绑定、重排与推送状态。`targets` 含空组和风控档位，`current.unassigned[].eligible` 标明共享池访客能否手动绑定，`highUsage` 标明主用户 |
+| GET | `/api/affinity` | ✅ | 亲和绑定与实时用量。访客的 `eligible` 表示可自动分配，`manualEligible` 表示可手动固定，`highUsage` 表示主用户。`usageUpdatedAt` 为 0 时用量取自上次分配。`todayPriority` 返回临时规则或 null，读取失败时另有 `todayPriorityError` |
 | POST | `/api/affinity/recompute` | ✅ | 立即重算并推送亲和分配(绑定无变化也强制推送) |
-| POST | `/api/affinity/pin` | ✅ | 传 `{ip, account}` 固定或换绑，`account: null` 恢复自动分配。确认推送后保存。格式错误返回 400，资格、账号或容量冲突返回 409 |
+| POST | `/api/affinity/pin` | ✅ | 传 `{ip, account}` 固定或换绑，`account: null` 恢复自动分配。确认推送后保存。格式错误返回 400，资格、账号或容量冲突返回 409。仅当响应含 `requiresRiskConfirmation: true` 时可经管理员确认后附加 `confirmRisk: true` 重试 |
+| POST | `/api/affinity/today` | ✅ | 传 `{account: "账号全名"}` 设置今日优先，传 `{account: null}` 取消。返回 `todayPriority`（含账号全名 `account` 和北京时间次日零点的毫秒时间戳 `expiresAt`）或 null。中转站未确认时返回 502 |
 | PUT | `/api/scheduler/glm-models/private-group` | ✅ | 提交 `{"excluded":true}` 批量排除 private 分组，传 `false` 取消。仅影响当前匹配的智谱套餐渠道，返回调度状态及同步回执 |
 | GET  | `/api/console-url/:index` | ✅ | 控制台免登录直达地址(智谱/MiniMax,配合油猴脚本) |
 | GET  | `/api/relay/activity` | ✅ | 中转站实时调度快照(占用/排队 + 近跑模型,代理中转站 `/api/user-activity-snapshot`,10s 缓存);`SUB2API_BASE_URL` 未配置时返回 404 |

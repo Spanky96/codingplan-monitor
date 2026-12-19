@@ -98,12 +98,12 @@ test('non-company and barely-active visitors stay on the shared pool', () => {
 
 test('pins survive rebalancing; stale pins are dropped with reasons', () => {
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(),
-        pins: { '192.168.0.13': 'glm6-冯磊', '192.168.0.14': 'glm1-仰一鸣', '192.168.0.15': 'glm6-冯磊' }, now: NOW });
+        pins: { '192.168.0.13': 'glm6-冯磊', '192.168.0.14': 'glm1-仰一鸣', '192.168.0.16': 'glm6-冯磊' }, now: NOW });
     const pinned = plan.details.find(d => d.role === 'pinned');
     assert.ok(pinned, '有效固定保留');
     assert.equal(pinned.account, 'glm6-冯磊');
     assert.ok(plan.droppedPins.some(p => p.ip === '192.168.0.14' && /冻结/.test(p.reason)), '固定到冻结账号被丢弃并说明');
-    assert.ok(plan.droppedPins.some(p => p.ip === '192.168.0.15'), '访客消失的固定被丢弃');
+    assert.ok(plan.droppedPins.some(p => p.ip === '192.168.0.16'), '访客消失的固定被丢弃');
     assert.ok(plan.bindings['192.168.0.14'] === undefined || plan.bindings['192.168.0.14'][0] !== 'glm1-仰一鸣', '冻结账号不出现在绑定里');
 });
 
