@@ -180,6 +180,138 @@ test('a delayed stream cannot create a new reset window before the previous quot
     assert.equal(state.seven_day.at(-1).quotaUsed, 51);
 });
 
+test('a backdated or non-decreasing week does not split active usage, but a real second reset does', () => {
+    const state = {};
+    const week = 7 * day;
+    function sample(now, from, pct) {
+        const data = meta(now, from + week, pct);
+        observePeriods(state, data, true);
+        state.seven_day.at(-1).users = [{ requests: 5, cost: 1 }];
+        observeOther(state, 'seven_day', data);
+    }
+    sample(start + day, start, 28);
+    sample(start + day + hour, start + 6 * 60000, 27); // long stream, impossible start
+    sample(start + day + 2 * hour, start + day + hour, 31); // no drop
+    assert.equal(state.seven_day.length, 3);
+    assert.equal(state.seven_day.at(-1).end, start + week);
+    sample(start + 2 * day, start + 2 * day, 2);
+    sample(start + 3 * day, start + 2 * day, 20);
+    sample(start + 4 * day, start + 4 * day, 0);
+    assert.deepEqual(state.seven_day.slice(2).map(p => p.start), [start, start + 2 * day, start + 4 * day]);
+});
+
+test('idle weekly probes replace one projection across restarts and settle only the real reset', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'usage-week-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const accountsFile = join(dir, 'accounts.json');
+    const reset = start + 2 * day, week = 7 * day, minute = 60000;
+    const firstCall = reset + 50 * minute;
+    const logs = [reset - 1, firstCall, firstCall + 1];
+    async function probe(now, from, pct) {
+        const service = createUserUsage({
+            accountsFile, ids: [107], now: () => now,
+            async read(id, periods) {
+                const results = periods.map(p => {
+                    const requests = logs.filter(at => at >= p.start && at < Math.min(now, p.end)).length;
+                    return requests ? [{ name: 'Relay', requests, cost: requests, charged: requests,
+                        tokens: requests * 10, images: 0, imageRequests: 0 }] : [];
+                });
+                return { ...meta(now, from + week, pct), results };
+            }
+        });
+        return service.report(row, 'seven_day');
+    }
+    const original = await probe(reset - minute, start, 31);
+    for (const i of [0, 15, 30, 45, 50]) {
+        const from = reset + i * minute;
+        const data = await probe(from + 1000, from, 0);
+        assert.equal(data.periods.length, original.periods.length + 1);
+        assert.equal(data.periods[1].end, iso(reset));
+        assert.equal(data.period.start, iso(from));
+        assert.equal(data.period.end, iso(from + week));
+    }
+    const active = await probe(firstCall + hour, firstCall, 2);
+    assert.equal(active.periods.length, original.periods.length + 1);
+    assert.equal(active.quotaUsed, 2);
+    assert.equal(active.users[0].requests, 2);
+    const state = JSON.parse(await readFile(accountsFile + '.' + row.key + '.user-usage.json'));
+    assert.equal(state.seven_day.at(-2).final, true);
+    assert.equal(state.seven_day.at(-2).users[0].requests, 1);
+    assert.equal(state.seven_day.at(-2).quotaUsed, 31);
+    assert.equal(state.month.at(-1).users[0].requests, 3);
+});
+
+test('a moving weekly reset never skips traffic between probes, including direct usage', async t => {
+    const { directFile, persist } = require('../src/api/relay-user-usage');
+    const dir = await mkdtemp(join(tmpdir(), 'usage-week-gap-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const week = 7 * day;
+    for (const source of ['relay', 'direct', 'already visible']) {
+        const accountsFile = join(dir, source);
+        let now = start + 1000;
+        const service = createUserUsage({
+            accountsFile, ids: [107], directIds: [107], now: () => now,
+            async read(id, periods) {
+                const results = periods.map(p => {
+                    const at = start + (source === 'already visible' ? 0 : 2 * 60000);
+                    return source !== 'direct' && p.start <= at && at < Math.min(now, p.end)
+                        ? [{ name: 'Relay', requests: 1, cost: 2, charged: 1, tokens: 20, images: 0, imageRequests: 0 }] : [];
+                });
+                return { ...meta(now, now - 1000 + week, now > start + 1000 ? 2 : 0), results };
+            }
+        });
+        const before = await service.report(row);
+        if (source === 'direct') await persist(directFile(accountsFile, row.key), {
+            [start + '/' + (start + week)]: { tokens: 1, cost: 0.5, asOf: now }
+        });
+        now += 15 * 60000;
+        const after = await service.report(row);
+        assert.equal(after.periods.length, before.periods.length);
+        assert.equal(after.period.start, iso(start));
+        assert.equal(after.period.end, iso(now - 1000 + week));
+        assert.equal(after.quotaUsed, 2);
+        if (source !== 'direct') assert.equal(after.users[0].requests, 1);
+    }
+});
+
+test('repair archived idle probes without discarding actual, direct, inferred or full weekly history', async t => {
+    const { directFile, persist } = require('../src/api/relay-user-usage');
+    const dir = await mkdtemp(join(tmpdir(), 'usage-week-history-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const accountsFile = join(dir, 'accounts.json');
+    const file = accountsFile + '.' + row.key + '.user-usage.json';
+    const weeks = [];
+    let from = start;
+    function append(duration, fields) {
+        const end = from + duration;
+        weeks.push({ start: from, end, asOf: end, final: true, quotaUsed: 0, users: [], ...fields });
+        from = end;
+    }
+    append(7 * day);
+    append(hour, { inferred: true });
+    append(hour, { users: [{ requests: 1 }] });
+    append(hour);
+    const direct = weeks.at(-1);
+    append(hour, { quotaUsed: 31 });
+    const keep = weeks.slice();
+    for (const minutes of [15, 15, 15, 5]) append(minutes * 60000);
+    const now = from + hour;
+    append(7 * day, { final: false, quotaUsed: 2, users: [{ requests: 417 }], asOf: now });
+    keep.push(weeks.at(-1));
+    await persist(file, { seven_day: weeks, five_hour: [], month: [], created: start,
+        refreshAt: now + 60000, monthlyFee: null, directChargeRate: null });
+    await persist(directFile(accountsFile, row.key), {
+        [direct.start + '/' + direct.end]: { asOf: direct.end, tokens: 100, cost: 2, sealed: true }
+    });
+    const make = () => createUserUsage({ accountsFile, ids: [107], directIds: [107], now: () => now,
+        read: () => assert.fail('sealed periods need no upstream request') });
+    const corrected = await make().report(row);
+    assert.deepEqual(corrected.periods.map(p => p.id), keep.map(p => String(p.start)).reverse());
+    assert.deepEqual(JSON.parse(await readFile(file)).seven_day, keep);
+    assert.deepEqual(await make().report(row), corrected);
+    assert.equal((await make().report(row, 'seven_day', String(direct.start))).other.tokens, 100);
+});
+
 test('a confirmed billing cutoff replaces the stale month, re-queries both sides and only affects the configured account', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'usage-date-'));
     t.after(() => rm(dir, { recursive: true, force: true }));

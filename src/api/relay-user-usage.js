@@ -6,7 +6,7 @@ const { isIP } = require('node:net');
 const { shanghaiDate } = require('../lib/util');
 const { isPrivateIp, isExternalRequest } = require('./privacy');
 const { hasUnlimitedFiveHour, isSubscriptionKey } = require('./relay-subscription-data');
-const { CYCLES, observePeriods, observeOther, estimate, periodReport } = require('./relay-user-periods');
+const { CYCLES, idleWeekFragment, observePeriods, observeOther, estimate, periodReport } = require('./relay-user-periods');
 
 const POLL_MS = 60000;
 const SETTLE_DELAY = 90000;
@@ -102,15 +102,35 @@ function createUserUsage({ accountsFile, ids, read, probe, monthAnchors = {}, di
     async function collect(row) {
         const file = accountsFile + '.' + row.key + '.user-usage.json';
         const state = await readFile(file);
+        // A direct ledger can outlive the setting that enabled its import.
+        const ledger = directFile(accountsFile, row.key);
+        let repaired = false;
+        const fragments = new Set(state.seven_day?.filter(idleWeekFragment));
+        if (fragments.size) {
+            const direct = await readFile(ledger);
+            const weeks = state.seven_day.filter(p => !fragments.has(p) || direct[p.start + '/' + p.end]?.tokens);
+            repaired = weeks.length < state.seven_day.length;
+            state.seven_day = weeks;
+        }
         const monthAnchor = monthAnchors[row.id] ?? null;
         const rate = directChargeRates[row.id] ?? null, fee = monthlyFees[row.id] ?? null;
         if (now() < state.refreshAt && (state.monthAnchor ?? null) === monthAnchor &&
             state.directChargeRate === rate && state.monthlyFee === fee) {
-            if (applyFees(state.month, row.id)) await persist(file, state);
+            if (applyFees(state.month, row.id) || repaired) await persist(file, state);
             return state;
         }
         const meta = await read(row.id, []);
-        observePeriods(state, meta, hasUnlimitedFiveHour(row), monthAnchor);
+        const shifted = observePeriods(state, meta, hasUnlimitedFiveHour(row), monthAnchor);
+        if (shifted) {
+            // The previous poll cannot see calls made between probes. Keep
+            // their original start if either source has already seen usage.
+            const week = state.seven_day.at(-1);
+            const gap = await read(row.id, [{ start: shifted.start, end: week.start }]);
+            const direct = await readFile(ledger);
+            if (normalizeUsers(gap.results[0]).length || direct[shifted.start + '/' + shifted.end]?.tokens) {
+                week.start = shifted.start;
+            }
+        }
         state.observedAt = Date.parse(meta.observed_at) || null;
         const periods = CYCLES.flatMap(cycle => state[cycle].filter(p => !p.final));
         let time = Date.parse(meta.generated_at);
