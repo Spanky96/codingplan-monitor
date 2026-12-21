@@ -37,6 +37,14 @@ function subscriptionListUrl() {
     return 'https://bigmodel.cn/api/biz/subscription/list';
 }
 
+// 拼好模活动邀请码接口(官方 Coding Plan 页「新用户邀请」弹层同源):
+// GET /api/biz/fission/invite-code/<campaignCode> → data.inviteUrl 即官方分享链接
+// (https://www.bigmodel.cn/glm-coding?ic=<码>)。活动下线时接口报错,按软失败处理。
+var FISSION_CAMPAIGN_CODE = 'fission_glmcode_sub_v1';
+function fissionInviteUrl() {
+    return 'https://bigmodel.cn/api/biz/fission/invite-code/' + FISSION_CAMPAIGN_CODE;
+}
+
 // 智谱账号(个人版)重置卡使用接口(官方请求体需 targetType/resetType/recordId/requestId)
 function resetCardUseUrl() {
     return 'https://bigmodel.cn/api/biz/customer-package-reset/use';
@@ -367,6 +375,21 @@ async function glmSubscriptionInfo(account, index) {
     }
 }
 
+// 拉取拼好模活动邀请码(软失败):返回 {inviteCode, inviteUrl} 或 null。
+// inviteUrl 用官方返回值原样(勿自拼——活动页路径/参数名官方可能调整)。
+async function glmCampaignInvite(account, index) {
+    try {
+        var json = await glmApiJson(account, index, function(acc) {
+            return httpsGet(fissionInviteUrl(), makeHeaders(acc));
+        });
+        var data = json && json.data;
+        if (!data || !data.inviteCode || !data.inviteUrl) return null;
+        return { inviteCode: String(data.inviteCode), inviteUrl: String(data.inviteUrl) };
+    } catch (err) {
+        return null;
+    }
+}
+
 async function fetchGLMExpire(account, index) {
     try {
         var json = await glmApiJson(account, index, function(acc) {
@@ -374,13 +397,19 @@ async function fetchGLMExpire(account, index) {
         });
         var expireTime = json.data && json.data.expireTime;
         var inviteCode = json.data && json.data.inviteCode;
-        // 订阅列表:积分制套餐的到期时间兜底 + 自动续费标记;失败不影响到期展示
-        var sub = await glmSubscriptionInfo(account, index);
+        // 订阅列表(到期兜底+自动续费)与拼好模邀请码并行;两者都软失败不影响到期展示
+        var both = await Promise.all([
+            glmSubscriptionInfo(account, index),
+            glmCampaignInvite(account, index)
+        ]);
+        var sub = both[0];
+        var campaign = both[1];
         // 体验卡接口对积分制套餐返回「暂不支持体验卡」→ 回退到订阅列表取到期时间
         if (!expireTime) {
             expireTime = glmSubscriptionExpireTime(sub);
         }
-        var result = { expireTime: expireTime, inviteCode: inviteCode, autoRenew: !!(sub && sub.autoRenew), success: true, cachedAt: Date.now() };
+        var result = { expireTime: expireTime, inviteCode: inviteCode, autoRenew: !!(sub && sub.autoRenew),
+            campaign: campaign, success: true, cachedAt: Date.now() };
         setExpireCache(index, result);
         return result;
     } catch (err) {
@@ -396,6 +425,7 @@ module.exports = {
     riskInfoUrl: riskInfoUrl,
     resetCardsUrl: resetCardsUrl,
     subscriptionListUrl: subscriptionListUrl,
+    fissionInviteUrl: fissionInviteUrl,
     resetCardUseUrl: resetCardUseUrl,
     RESET_CARD_USE_TYPES: RESET_CARD_USE_TYPES,
     RISK_TIPS: RISK_TIPS,
@@ -419,5 +449,6 @@ module.exports = {
     glmApiJson: glmApiJson,
     glmUsageResultShell: glmUsageResultShell,
     fetchGLMUsage: fetchGLMUsage,
+    glmCampaignInvite: glmCampaignInvite,
     fetchGLMExpire: fetchGLMExpire
 };

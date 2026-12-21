@@ -9,7 +9,7 @@ const { once } = require('node:events');
 const express = require('express');
 const puppeteer = require('puppeteer-core');
 
-const INVITE_CODE = 'WN0ZVPE7QZ';
+const INVITE_CODE = 'HX44VX6Q0S';
 const EXPECT_URL = 'https://www.bigmodel.cn/glm-coding?ic=' + INVITE_CODE;
 
 const accounts = [
@@ -19,7 +19,8 @@ const accounts = [
     data: { limits: [{ type: 'TOKEN_LIMIT', unit: 3, percentage: 12, nextResetTime: Date.now() + 3600000 }] } }
 ];
 const expires = [
-  { expireTime: '2027-01-28 10:00:00', inviteCode: INVITE_CODE, autoRenew: false, success: true, cachedAt: Date.now() },
+  { expireTime: '2027-01-28 10:00:00', autoRenew: false,
+    campaign: { inviteCode: INVITE_CODE, inviteUrl: EXPECT_URL }, success: true, cachedAt: Date.now() },
   { expireTime: '2027-02-08 10:00:00', success: true, cachedAt: Date.now() }
 ];
 

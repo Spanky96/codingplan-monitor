@@ -660,11 +660,11 @@
         .catch(function() { if (el.isConnected) el.textContent = '获取失败'; });
     }
 
-    // 复制智谱「拼好模」邀请链接:优先取详情输入框当前值,兜底按 expireData 里的邀请码重拼
+    // 复制智谱「拼好模」邀请链接:优先取详情输入框当前值,兜底用 expireData 里的官方链接
     function copyGlmInvite(index) {
       var exp = expireData[index];
       var url = (document.getElementById('glmInviteUrl-' + index) || {}).value
-        || ((exp && exp.inviteCode) ? 'https://www.bigmodel.cn/glm-coding?ic=' + encodeURIComponent(String(exp.inviteCode)) : '');
+        || ((exp && exp.campaign && exp.campaign.inviteUrl) ? String(exp.campaign.inviteUrl) : '');
       if (!url) { alert('未获取到邀请链接'); return; }
       clipCopy(url);
     }
@@ -744,18 +744,18 @@
         ? '<div class="keys-create"><input id="newKeyName" placeholder="Key 名称"><button onclick="createKey(' + index + ')">创建</button></div>'
         : '';
 
-      // 拼好模邀请(智谱官方拉新活动):邀请码取自 expire 抓取(trial-cards 接口随到期一起返回),
-      // 链接为官方 Coding Plan 落地页 + ic 参数(购买接口的 invitationCode 即读该参数)。
-      // 活动下线期间接口不返邀请码,整节自动隐藏。
+      // 拼好模邀请(智谱官方拉新活动):邀请码与官方分享链接取自 fission 接口
+      // (/api/biz/fission/invite-code/fission_glmcode_sub_v1,随 expire 抓取一起返回)。
+      // 活动下线期间接口不返数据,整节自动隐藏。
       var glmInviteHtml = '';
       var exp = expireData[index];
-      if (exp && exp.success && exp.inviteCode) {
-        var glmInviteUrl = 'https://www.bigmodel.cn/glm-coding?ic=' + encodeURIComponent(String(exp.inviteCode));
+      var glmCampaign = (exp && exp.success && exp.campaign) || null;
+      if (glmCampaign && glmCampaign.inviteUrl) {
         glmInviteHtml = '<div class="info-section"><div class="info-section-title">拼好模邀请</div><div class="info-grid">'
-          + '<span class="info-label">我的邀请码</span><span class="info-value" style="font-weight:600;letter-spacing:.5px">' + esc(String(exp.inviteCode)) + '</span>'
+          + '<span class="info-label">我的邀请码</span><span class="info-value" style="font-weight:600;letter-spacing:.5px">' + esc(String(glmCampaign.inviteCode)) + '</span>'
           + '</div>'
           + '<div style="display:flex;gap:8px;align-items:center;margin-top:6px">'
-          + '<input class="form-input" id="glmInviteUrl-' + index + '" value="' + esc(glmInviteUrl) + '" readonly style="flex:1;font-size:12px" onclick="this.select()">'
+          + '<input class="form-input" id="glmInviteUrl-' + index + '" value="' + esc(String(glmCampaign.inviteUrl)) + '" readonly style="flex:1;font-size:12px" onclick="this.select()">'
           + '<button class="btn-primary" style="padding:6px 14px;font-size:12px" onclick="copyGlmInvite(' + index + ')">复制链接</button>'
           + '</div>'
           + '<div style="font-size:11px;color:var(--text-faint);margin-top:4px">好友通过链接注册并首次订阅 GLM Coding,首单 9 折(可与包季/包年折扣同享);邀请人按好友首单实付 10% 得赠金,满 3 人起发,每满 30 人加发一轮;好友需在绑定后 72 小时内完成首单</div>'

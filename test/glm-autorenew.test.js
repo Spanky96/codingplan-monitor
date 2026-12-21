@@ -35,6 +35,12 @@ var subscriptionList = {
         nextRenewTime: '2026-10-28'
     }]
 };
+// 拼好模活动邀请码(fission 接口);undefined 模拟接口 404/活动下线
+var fissionInvite = {
+    code: 200, msg: '操作成功', success: true,
+    data: { campaignCode: 'fission_glmcode_sub_v1', inviteCode: 'HX44VX6Q0S',
+        inviteUrl: 'https://www.bigmodel.cn/glm-coding?ic=HX44VX6Q0S' }
+};
 
 function respond(statusCode, body) {
     var listeners = { data: [], end: [] };
@@ -65,6 +71,10 @@ function fakeRequest(opts, cb) {
             }
             if (pathName.indexOf('/api/biz/subscription/list') >= 0) {
                 return cb(respond(200, subscriptionList));
+            }
+            if (pathName.indexOf('/api/biz/fission/invite-code/') >= 0) {
+                if (!fissionInvite) return cb(respond(404, { msg: 'not found' }));
+                return cb(respond(200, fissionInvite));
             }
             return cb(respond(404, { msg: 'not found' }));
         }
@@ -106,6 +116,22 @@ test('fetchGLMExpire 透传订阅列表的 autoRenew', async function() {
     assert.equal(result.autoRenew, true);
     assert.equal(result.expireTime, '2026-10-28 10:00:00');
     assert.equal(result.inviteCode, 'JT8NTJ6TC5');
+});
+
+test('fetchGLMExpire 携带拼好模活动邀请(fission 接口的官方链接原样透传)', async function() {
+    var result = await api._fetchGLMExpire(glmAccount, 0);
+    assert.deepEqual(result.campaign, { inviteCode: 'HX44VX6Q0S', inviteUrl: 'https://www.bigmodel.cn/glm-coding?ic=HX44VX6Q0S' });
+});
+
+test('fetchGLMExpire 拼好模接口 404(活动下线)时软失败:campaign 为 null,到期照常', async function() {
+    var saved = fissionInvite;
+    fissionInvite = null;
+    var result = await api._fetchGLMExpire(glmAccount, 0);
+    fissionInvite = saved;
+    assert.equal(result.success, true);
+    assert.equal(result.campaign, null);
+    assert.equal(result.expireTime, '2026-10-28 10:00:00');
+    assert.equal(result.autoRenew, true);
 });
 
 test('fetchGLMExpire 未开启自动续费时 autoRenew 为 false', async function() {
