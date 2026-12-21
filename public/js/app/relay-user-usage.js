@@ -22,28 +22,31 @@ function relayReportTokens(value) {
 }
 
 // 管理员配置的合并规则：命中成员的数值求和，显示名取配置的 showname。
-// 隐私脱敏视图必须整体跳过——成员名是真实用户名，脱敏行名对不上配置，
-// 且部分命中时会把真实名带进脱敏视图。
+// mergedFrom 记录成员名单，表格/饼图悬浮可见。隐私脱敏视图必须整体跳过——
+// 成员名是真实用户名，脱敏行名对不上配置，且部分命中时会把真实名带进脱敏视图。
 function relayApplyUserMerges(rows, merges) {
   if (!Array.isArray(merges)) return rows;
   for (const merge of merges) {
     if (!merge || !Array.isArray(merge.users) || !merge.users.length || !merge.showname) continue;
     let merged = null;
+    const members = [];
     rows = rows.reduce(function(acc, row) {
       if (!merge.users.includes(row.name)) { acc.push(row); return acc; }
+      members.push(row.name);
       if (!merged) merged = { ...row, name: merge.showname };
       else ['cost', 'charged', 'tokens', 'images', 'imageRequests', 'requests'].forEach(function(field) {
         if (row[field] != null) merged[field] = (merged[field] || 0) + row[field];
       });
       return acc;
     }, []);
-    if (merged) rows.push(merged);
+    if (merged) { merged.mergedFrom = members.length > 1 ? members.join('、') : null; rows.push(merged); }
   }
   return rows;
 }
 
 // 所有视图使用相同的扣费权重。分配匿名序号后再排序，切换视图不改变用户身份。
-function relayReportStats(report, masked) {
+// keepRaw: 管理员「拆开」视图——照常显示真实名，但跳过合并规则看原始成员。
+function relayReportStats(report, masked, keepRaw) {
   var other = report.other;
   var station = { charged: 0, tokens: 0, imageRequests: 0, images: 0, requests: 0 };
   var palette = activityPalette();
@@ -63,7 +66,7 @@ function relayReportStats(report, masked) {
     totals[id] += other[id];
   });
   if (outside) rows.push(outside);
-  if (!masked && Array.isArray(report.userMerges)) rows = relayApplyUserMerges(rows, report.userMerges);
+  if (!masked && !keepRaw && Array.isArray(report.userMerges)) rows = relayApplyUserMerges(rows, report.userMerges);
   var basis = relayReportBasis(report);
   rows.sort(function(a, b) { return (b.charged || 0) - (a.charged || 0); });
   rows.forEach(function(row) {
@@ -112,8 +115,9 @@ function relayReportTable(stats) {
     + stats.rows.map(function(row) {
       var estimate = row === stats.outside ? ' class="ru-estimate"' : '';
       var fill = row.percent ? '<i style="background-color:' + row.color + ';width:' + row.percent + '%"></i>' : '';
+      var tag = row.mergedFrom ? '<span class="ru-merge-tag" title="合并自: ' + esc(row.mergedFrom) + '">合</span>' : '';
       return '<tr' + estimate + '><td class="ru-share"><div><div class="ru-track">' + fill + '</div><b>' + esc(row.share) + '</b></div></td>'
-        + '<th scope="row">' + esc(row.name) + '</th>'
+        + '<th scope="row">' + esc(row.name) + tag + '</th>'
         + fields.map(function(field) {
           return '<td data-label="' + field.label + '">' + esc(field.value(row)) + '</td>';
         }).join('') + '</tr>';
@@ -140,8 +144,9 @@ function relayPieMarkup(stats, layout) {
   function group(left) {
     return '<div class="ru-labels">' + layout.labels.filter(function(p) { return (p.x < 0) === left; })
       .sort(function(a, b) { return a.y - b.y; }).map(function(p) {
+        var merged = p.row.mergedFrom ? ' title="合并自: ' + esc(p.row.mergedFrom) + '"' : '';
         return '<button type="button" class="ru-slice' + (p.row === stats.outside ? ' ru-estimate' : '') + '" data-slice="' + p.index
-          + '" style="--slice-color:' + p.row.color + ';--slice-order:' + (p.index + 1) + '">'
+          + '" style="--slice-color:' + p.row.color + ';--slice-order:' + (p.index + 1) + '"' + merged + '>'
           + '<i></i><span>' + esc(p.row.name) + '</span><b>' + esc(p.row.share) + '</b></button>';
       }).join('') + '</div>';
   }
@@ -223,10 +228,13 @@ function createRelayUserUsageView(key, root) {
   var cycle = '', periodId = '', type = 'pie';
   var report = null, chart = null, observer = null, request = 0, loading = false;
   var listVersion = -1, masked, theme, serverMasked = false, available = [];
+  var split = false;   // 管理员的「拆开」视图:临时跳过合并规则看原始明细
   var session = captureAdminSession();
   root.innerHTML = '<div class="ru-head"><h3>用户用量</h3><span class="ru-info"></span>'
-    + (isAdmin() ? '<button type="button" data-merges title="配置用户合并展示（管理员）">合并用户</button>' : '')
-    + '<button type="button" data-reload>刷新</button></div>'
+    + '<span class="ru-actions">'
+    + (isAdmin() ? '<button type="button" data-split aria-pressed="false" hidden>拆开</button>'
+      + '<button type="button" data-merges title="配置用户合并展示（管理员）">合并用户</button>' : '')
+    + '<button type="button" data-reload>刷新</button></span></div>'
     + '<div class="ru-filters"><div class="rc-seg" role="group" aria-label="统计周期"></div>'
     + '<select aria-label="选择本期或历史周期（北京时间）" hidden></select></div>'
     + '<div class="ru-result"></div>';
@@ -262,7 +270,7 @@ function createRelayUserUsageView(key, root) {
     disposeChart();
     masked = _privacyMode || _privacyForced || serverMasked;
     theme = currentTheme();
-    var stats = relayReportStats(report, masked);
+    var stats = relayReportStats(report, masked, split);
     info.textContent = '站内 ' + report.users.length + ' 人 · ' + stats.totals.requests.toLocaleString('en-US') + ' 次请求 · 截至 '
       + relayReportTime(report.asOf) + '（北京时间）';
     var title = '扣费占比' + (stats.basis?.month ? ' · ' + stats.basis.column : '');
@@ -354,6 +362,9 @@ function createRelayUserUsageView(key, root) {
       available = data.cycles;
       // 合并配置随报表下发:缓存给「合并用户」编辑器回显(按视图 key 隔离)
       _ruMergeConfigs[key] = Array.isArray(data.userMerges) ? data.userMerges : [];
+      // 「拆开」只在确实配置了合并时出现;清空配置后自动收起
+      var splitBtn = root.querySelector('[data-split]');
+      if (splitBtn) splitBtn.hidden = !_ruMergeConfigs[key].length;
       renderControls();
       render();
     } catch (error) {
@@ -374,8 +385,17 @@ function createRelayUserUsageView(key, root) {
 
   root.addEventListener('click', function(event) {
     var button = event.target.closest('button');
-    if (!button || button.getAttribute('aria-pressed') === 'true') return;
+    if (!button) return;
     var action = button.dataset;
+    if (action.split !== undefined) {   // 开关按钮:允许重复点击切换合并/拆开
+      split = !split;
+      button.setAttribute('aria-pressed', String(split));
+      button.textContent = split ? '合并' : '拆开';
+      button.title = split ? '恢复按合并规则展示' : '临时拆开合并组，查看原始成员明细（管理员）';
+      if (report) render();
+      return;
+    }
+    if (button.getAttribute('aria-pressed') === 'true') return;
     if (action.reload !== undefined) { load(!!report); return; }
     if (action.merges !== undefined) { openRelayUserMerges(key); return; }
     if (action.cycle) {

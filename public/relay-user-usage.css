@@ -10,13 +10,15 @@
 #relayUserUsage { color: var(--text-soft); font-size: 12px; font-variant-numeric: tabular-nums; }
 #relayUserUsage button, #relayUserUsage select { font-family: inherit; cursor: pointer; }
 #relayUserUsage button:focus-visible, #relayUserUsage select:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-#relayUserUsage [data-reload] { color: var(--accent); font-size: 12px; background: none; border: none; padding: 5px 8px; border-radius: 6px; }
-#relayUserUsage [data-reload]:hover { background: var(--accent-soft); }
+#relayUserUsage .ru-head button, #relayUserUsage .ru-actions button { color: var(--accent); font-size: 12px; background: none; border: none; padding: 5px 8px; border-radius: 6px; }
+#relayUserUsage .ru-actions button:hover { background: var(--accent-soft); }
 #relayUserUsage [data-reload]:disabled { cursor: wait; opacity: .6; }
+#relayUserUsage [data-split][aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.ru-actions { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+.ru-merge-tag { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 5px; font-size: 10px; font-weight: 550; line-height: 16px; vertical-align: 1px; color: var(--accent); background: var(--accent-soft); cursor: help; }
 .ru-head, .ru-filters, .ru-chart-head { display: flex; align-items: center; gap: 12px; }
 .ru-head { flex-wrap: wrap; gap: 4px 12px; }
 .ru-head h3 { color: var(--text); font-size: 16px; font-weight: 650; }
-.ru-head button { margin-left: auto; }
 .ru-info { line-height: 1.6; }
 .ru-filters { margin: 12px 0; justify-content: space-between; flex-wrap: wrap; }
 .ru-filters select { min-width: 0; max-width: 100%; padding: 7px 10px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text); background: var(--glass-soft); border: 1px solid var(--line); border-radius: 8px; }

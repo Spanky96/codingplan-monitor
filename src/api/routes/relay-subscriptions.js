@@ -221,7 +221,7 @@ function registerMonitoring(app, store, usage, details) {
         const readings = await usage.get([row], true, { manual: true });
         const current = store.list().find(link => link.key === key);
         if (!current) return res.status(404).json({ error: '未找到监控关联' });
-        const [item] = dashboardRecords([current], readings, { admin: true, masked: false, details: isLan(req) ? details : null });
+        const [item] = dashboardRecords([current], readings, { admin: true, masked: false, details });
         res.json({ item });
     }));
 
@@ -233,7 +233,9 @@ function registerMonitoring(app, store, usage, details) {
         // Re-check after I/O so an unlinked row cannot reappear from an in-flight request.
         const current = store.list().filter(row => visible(row) && readings.has(row.key));
         const masked = !admin && privacy.forcedPrivacy({ headers: req.headers, socket: req.socket, connection: req.connection });
-        const items = dashboardRecords(current, readings, { admin, masked, details: isLan(req) ? details : null });
+        // hasUserUsage(详情入口)的可见面与管理员一致:管理员内外网都能打开分用户明细,
+        // 普通用户仍仅限局域网(路由侧再校验一次)
+        const items = dashboardRecords(current, readings, { admin, masked, details: (admin || isLan(req)) ? details : null });
         // Resolve a shortcut only against this viewer's eligible dashboard rows.
         // Keep the subscription IDs out of the payload and the report endpoint.
         const target = typeof req.query.detail === 'string' ? subscriptionId(req.query.detail) : NaN;
@@ -245,7 +247,8 @@ function registerMonitoring(app, store, usage, details) {
 function registerUserUsage(app, store, usage, details) {
     app.get(SUBSCRIPTIONS_ROUTE + '/:key/user-usage', responseHandler(async (req, res) => {
         res.set('Cache-Control', 'private, no-store');
-        if (!isLan(req)) return res.status(403).json({ error: '仅限局域网直连查看' });
+        // 分用户明细的可见面:管理员内外网都可看(带密码鉴权);普通用户仅限局域网直连
+        if (!isLan(req) && !isAuthed(req)) return res.status(403).json({ error: '用户用量仅限管理员或局域网查看' });
         const { cycle, period } = req.query;
         if ((cycle !== undefined && !CYCLES.includes(cycle)) ||
             (period !== undefined && (typeof period !== 'string' || !/^\d{1,15}$/.test(period)))) {

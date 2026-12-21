@@ -81,9 +81,27 @@ async function verify() {
     assert.ok(!pieNames.includes('其他（站外估算）'), '合并后站外行不应单独出现');
     assert.ok(pieNames.includes('仰一鸣'), '合并行应显示为仰一鸣');
     assert.ok(pieNames.includes('周惠珍'), '未配置的行保持原样');
+    const mergedTitle = await page.$eval('.ru-slice[title]', el => el.title);
+    assert.match(mergedTitle, /合并自: 冯磊、仰一鸣、其他（站外估算）/, '合并行应悬浮显示成员');
+    const splitButton = await page.$('[data-split]:not([hidden])');
+    assert.ok(splitButton, '配置了合并时管理员应看到拆开开关');
     const mergeButton = await page.$('[data-merges]');
     assert.ok(mergeButton, '管理员应看到合并用户入口');
     if (out) await page.screenshot({ path: path.join(out, 'relay-merge-pie.png') });
+
+    // 「拆开」:临时跳过合并规则看原始成员;再点恢复合并视图
+    await page.click('[data-split]');
+    await page.waitForFunction(() => document.querySelector('[data-split]').getAttribute('aria-pressed') === 'true', { timeout: 8000 });
+    const splitNames = await page.$$eval('.ru-slice span', els => els.map(el => el.textContent));
+    assert.ok(splitNames.includes('其他（站外估算）'), '拆开后站外行应恢复出现');
+    assert.ok(splitNames.includes('冯磊'), '拆开后应看到原始成员');
+    if (out) await page.screenshot({ path: path.join(out, 'relay-merge-split.png') });
+    await page.click('[data-split]');
+    await page.waitForFunction(() => {
+      const names = Array.from(document.querySelectorAll('.ru-slice span')).map(el => el.textContent);
+      return names.includes('仰一鸣') && !names.includes('其他（站外估算）');
+    }, { timeout: 8000 });
+    assert.equal(await page.$eval('[data-split]', el => el.textContent), '拆开', '切回应显示「拆开」');
 
     // 打开编辑器 → 回显当前配置 → 保存新配置
     await page.click('[data-merges]');

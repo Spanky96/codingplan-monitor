@@ -605,8 +605,13 @@ test('user breakdown is LAN-only even for admins, allowlisted and rechecked afte
     const [first, privateItem, unlisted] = json(await app.request(USAGE)).items;
     assert.equal(first.hasUserUsage, true);
     assert.equal(unlisted.hasUserUsage, undefined);
-    const external = { ip: '203.0.113.7' };
+    const external = { ip: '203.0.113.7', admin: false };
     assert.ok(json(await app.request(USAGE, external)).items.every(x => !x.hasUserUsage));
+    const externalAdmin = { ip: '203.0.113.7' };
+    // 管理员内外网都能看到详情入口与报表;普通用户仍仅限局域网
+    const seenByExternalAdmin = json(await app.request(USAGE, externalAdmin)).items.find(x => x.key === first.key);
+    assert.equal(seenByExternalAdmin.hasUserUsage, true);
+    assert.equal(json(await app.request(USAGE, external)).items.find(x => x.key === first.key).hasUserUsage, undefined);
     const shortcut = json(await app.request(USAGE + '?detail=106', guest));
     assert.equal(shortcut.detailKey, first.key);
     assert.ok(shortcut.items.every(item => !Object.hasOwn(item, 'id') && item.privacyMasked));
@@ -623,6 +628,10 @@ test('user breakdown is LAN-only even for admins, allowlisted and rechecked afte
     assert.equal(report.cycle, 'month');
     assert.deepEqual(report.users, [{ name: '用户1', cost: 8.5, charged: 1.7, tokens: 304, requests: 4, images: 2, imageRequests: 1 }]);
     assert.equal(json(await app.request(detail(first))).users[0].name, 'Test user');
+    // 外网管理员可读分用户明细(full 隐私档下管理员不脱敏)
+    const externalReport = json(await app.request(detail(first), externalAdmin));
+    assert.equal(externalReport.users[0].name, 'Test user');
+    assert.deepEqual(externalReport.userMerges, []);
     json(await app.request(detail(first) + '?period=12345', guest), 404);
     await app.request(SUBSCRIPTIONS + '/107', { method: 'PATCH', body: { isPublic: true } });
     waitForReport = true;

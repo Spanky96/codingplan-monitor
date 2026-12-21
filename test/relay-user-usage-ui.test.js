@@ -57,7 +57,7 @@ function setup() {
         calls.push({ path, respond: (body, status = 200) => resolve({ status, ok: status === 200, data: body }) });
     });
     function click(dataset) {
-        el('relayUserUsage').click({ target: { closest: () => ({ dataset, getAttribute: () => null }) } });
+        el('relayUserUsage').click({ target: { closest: () => ({ dataset, getAttribute: () => null, setAttribute() {}, title: '' }) } });
     }
     return { ui, calls, el, charts, click, result: () => el('.ru-result').innerHTML };
 }
@@ -276,6 +276,16 @@ test('admin merge config groups rows in the pie, is skipped when masked and save
     assert.match(charts[0].config.tooltip.formatter({ dataIndex: 0 }), /合并组.*81\.3%.*\$2\.60/);
     // 编辑器入口存在,打开后按当前配置回显
     assert.match(el('relayUserUsage').innerHTML, /data-merges/);
+    assert.match(el('relayUserUsage').innerHTML, /data-split/);
+    // 「拆开」开关:配置了合并才出现;切到原始明细再切回合并视图
+    assert.equal(el('[data-split]').hidden, false);
+    click({ split: '' });
+    assert.match(result(), /其他（站外估算）/);
+    assert.doesNotMatch(result(), /合并组/);
+    assert.equal(charts.at(-1).config.series[0].data.some(row => row.name === '其他（站外估算）'), true);
+    click({ split: '' });
+    assert.match(result(), /合并组/);
+    assert.equal(charts.at(-1).config.series[0].data.some(row => row.name === '其他（站外估算）'), false);
     click({ merges: '' });
     assert.equal(el('ruMergeInput').value, '合并组 = Bob, 其他（站外估算）');
     // 改配置保存:PUT 按不透明 key 发送,成功后当前视图自动重载
