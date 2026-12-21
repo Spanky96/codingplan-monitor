@@ -669,12 +669,6 @@
       clipCopy(url);
     }
 
-    // 展开/收起拼好模邀请明细台账(点击「邀请人数」触发)
-    function toggleGlmInvites(index) {
-      var el = document.getElementById('glmInvites-' + index);
-      if (el) el.style.display = el.style.display === 'none' ? '' : 'none';
-    }
-
     function showDetail(index) {
       // Dispose existing chart if any
       if (_usageCharts[_detailIndex]) { _usageCharts[_detailIndex].dispose(); delete _usageCharts[_detailIndex]; }
@@ -752,27 +746,19 @@
 
       // 拼好模邀请(智谱官方拉新活动):邀请码与官方分享链接取自 fission 接口,
       // 邀请人数/赠金台账取自 reward/page(均随 expire 抓取一起返回,24h 缓存,
-      // 点卡片「订阅到期」可强刷)。活动下线期间接口不返数据,整节自动隐藏。
+      // 点卡片「订阅到期」可强刷)。后端约定:台账拿不到(Key 接入权限不足)整体
+      // 返回 null,本节不渲染;台账成功但 0 人只展示码和链接,逐笔明细在底部
+      // 「邀请情况」标签页里(与用量曲线同级的 tab,所有查看者可见)。
       var glmInviteHtml = '';
       var exp = expireData[index];
       var glmCampaign = (exp && exp.success && exp.campaign) || null;
       if (glmCampaign && glmCampaign.inviteUrl) {
         var hasRewards = Array.isArray(glmCampaign.rewards) && glmCampaign.rewards.length;
-        var rewardTxt = '';
-        if (hasRewards) {
-          rewardTxt = '¥' + glmCampaign.rewardTotal.toFixed(2)
-            + (glmCampaign.rewardIssued < glmCampaign.rewardTotal
-              ? '（已发放 ¥' + glmCampaign.rewardIssued.toFixed(2) + '）' : '');
-        }
-        var inviteCountHtml = hasRewards
-          ? '<a href="javascript:void(0)" onclick="toggleGlmInvites(' + index + ')" title="点击查看邀请明细" style="color:var(--accent);text-decoration:none">'
-            + esc(String(glmCampaign.invitedTotal)) + ' 人 ▾</a>'
-          : '-';
-        var inviteTableHtml = '';
-        if (hasRewards) {
-          inviteTableHtml = '<div id="glmInvites-' + index + '" style="display:none;margin-top:10px">'
-            + '<div style="font-size:12px;color:var(--text-faint);margin-bottom:4px">邀请明细（共 ' + esc(String(glmCampaign.invitedTotal)) + ' 人，昵称已由智谱脱敏）</div>'
-            + '<div style="max-height:260px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">'
+        // 逐笔台账放底部「邀请情况」标签页(与用量曲线同级,所有查看者可见)
+        var glmInviteTableHtml = hasRewards
+          ? '<div style="font-size:12px;color:var(--text-faint);margin:0 0 6px">共 ' + esc(String(glmCampaign.invitedTotal)) + ' 人 · 累计 ¥' + glmCampaign.rewardTotal.toFixed(2)
+            + ' · 已发放 ¥' + glmCampaign.rewardIssued.toFixed(2) + '（昵称已由智谱脱敏）</div>'
+            + '<div style="max-height:340px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">'
             + '<tr style="color:var(--text-faint);text-align:left;white-space:nowrap"><th style="padding:4px 8px;font-weight:500">好友</th><th style="padding:4px 8px;font-weight:500">邀请时间</th><th style="padding:4px 8px;font-weight:500">赠金</th><th style="padding:4px 8px;font-weight:500">状态</th></tr>'
             + glmCampaign.rewards.map(function(r) {
               return '<tr><td style="padding:4px 8px">' + esc(r.nickname) + '</td>'
@@ -780,19 +766,21 @@
                 + '<td style="padding:4px 8px;white-space:nowrap">¥' + r.amount.toFixed(2) + '</td>'
                 + '<td style="padding:4px 8px;white-space:nowrap;color:var(--text-mute)">' + esc(r.status) + '</td></tr>';
             }).join('')
-            + '</table></div></div>';
-        }
+            + '</table></div>'
+          : '';
         glmInviteHtml = '<div class="info-section"><div class="info-section-title">拼好模邀请</div><div class="info-grid">'
           + '<span class="info-label">我的邀请码</span><span class="info-value" style="font-weight:600;letter-spacing:.5px">' + esc(String(glmCampaign.inviteCode)) + '</span>'
-          + (hasRewards ? '<span class="info-label">邀请人数</span><span class="info-value">' + inviteCountHtml + '</span>'
-            + '<span class="info-label">累计赠金</span><span class="info-value">' + esc(rewardTxt) + '</span>' : '')
+          + (hasRewards ? '<span class="info-label">邀请人数</span><span class="info-value">' + esc(String(glmCampaign.invitedTotal)) + ' 人</span>'
+            + '<span class="info-label">累计赠金</span><span class="info-value">¥' + glmCampaign.rewardTotal.toFixed(2)
+              + (glmCampaign.rewardIssued < glmCampaign.rewardTotal
+                ? '（已发放 ¥' + glmCampaign.rewardIssued.toFixed(2) + '）' : '') + '</span>' : '')
           + '</div>'
           + '<div style="display:flex;gap:8px;align-items:center;margin-top:6px">'
           + '<input class="form-input" id="glmInviteUrl-' + index + '" value="' + esc(String(glmCampaign.inviteUrl)) + '" readonly style="flex:1;font-size:12px" onclick="this.select()">'
           + '<button class="btn-primary" style="padding:6px 14px;font-size:12px" onclick="copyGlmInvite(' + index + ')">复制链接</button>'
           + '</div>'
-          + '<div style="font-size:11px;color:var(--text-faint);margin-top:4px">好友通过链接注册并首次订阅 GLM Coding,首单 9 折(可与包季/包年折扣同享);邀请人按好友首单实付 10% 得赠金,满 3 人起发,每满 30 人加发一轮;好友需在绑定后 72 小时内完成首单</div>'
-          + inviteTableHtml
+          + '<div style="font-size:11px;color:var(--text-faint);margin-top:4px">好友通过链接注册并首次订阅 GLM Coding,首单 9 折(可与包季/包年折扣同享);邀请人按好友首单实付 10% 得赠金,满 3 人起发,每满 30 人加发一轮;好友需在绑定后 72 小时内完成首单'
+          + (hasRewards ? ';逐笔明细见下方「邀请情况」标签' : '') + '</div>'
           + '</div>';
       }
 
@@ -817,6 +805,7 @@
         + '<div id="resetCards-' + index + '">' + resetCardsSectionHTML(acc, admin, index) + '</div>'
         + '<div class="detail-tabs">'
         + '<button class="detail-tab active" id="dtab-chart-' + index + '" onclick="switchDetailTab(\'chart\',' + index + ')">用量曲线</button>'
+        + (hasRewards ? '<button class="detail-tab" id="dtab-invites-' + index + '" onclick="switchDetailTab(\'invites\',' + index + ')">邀请情况</button>' : '')
         + (admin ? '<button class="detail-tab" id="dtab-keys-' + index + '" onclick="switchDetailTab(\'keys\',' + index + ')">API Keys</button>' : '')
         + (admin ? '<button class="detail-tab" id="dtab-ip-' + index + '" onclick="switchDetailTab(\'ip\',' + index + ')">IP 白名单</button>' : '')
         + '</div>'
@@ -834,6 +823,7 @@
         + '<div class="chart-wrap"><div id="chartContainer-' + index + '" style="width:100%;height:320px"></div>'
         + '<div class="chart-loading" id="chartLoading-' + index + '"></div></div>'
         + '</div>'
+        + (hasRewards ? '<div id="dpanel-invites-' + index + '" style="display:none">' + glmInviteTableHtml + '</div>' : '')
         + (admin ? '<div id="dpanel-ip-' + index + '" style="display:none">'
           + '<div class="keys-section"><div class="keys-header"><div class="keys-title">IP 白名单 <a href="javascript:void(0)" onclick="openBatchIp([' + index + '])" style="font-size:12px;font-weight:400;color:var(--accent);margin-left:8px">批量设置…</a></div>'
           + '<div class="keys-create"><input id="newIpAddr" placeholder="如 1.2.3.4 或 10.0.0.0/8" style="width:200px"><button onclick="addIpWhitelist(' + index + ')">添加</button></div>'
@@ -889,7 +879,7 @@
     }
 
     function switchDetailTab(tab, idx) {
-      ['keys', 'chart', 'ip'].forEach(function(p) {
+      ['keys', 'chart', 'ip', 'invites'].forEach(function(p) {
         var panel = document.getElementById('dpanel-' + p + '-' + idx);
         var btn = document.getElementById('dtab-' + p + '-' + idx);
         if (panel) panel.style.display = p === tab ? '' : 'none';

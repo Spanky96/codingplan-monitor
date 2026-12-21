@@ -92,7 +92,7 @@ async function verify() {
     const copied = await page.evaluate(() => window.__copied);
     assert.deepEqual(copied, [EXPECT_URL], '复制内容与链接不一致');
 
-    // 邀请人数/累计赠金统计 + 点击展开台账
+    // 邀请人数/累计赠金摘要 + 底部「邀请情况」标签页
     const summary = await page.evaluate(() => {
       const sec = document.querySelector('#glmInviteUrl-0').closest('.info-section');
       return sec.querySelector('.info-grid').textContent;
@@ -101,10 +101,13 @@ async function verify() {
     assert.match(summary, /2 人/, '人数取自台账 total');
     assert.match(summary, /¥40\.00/, '赠金为逐笔求和');
     assert.match(summary, /已发放 ¥38\.22/, '待发放金额应带已发放说明');
-    assert.equal(await page.$eval('#glmInvites-0', el => el.style.display), 'none', '台账默认收起');
-    await page.evaluate(() => document.querySelector('#glmInviteUrl-0').closest('.info-section').querySelector('a').click());
-    await page.waitForFunction(() => document.getElementById('glmInvites-0').style.display !== 'none', { timeout: 8000 });
-    const tableText = await page.$eval('#glmInvites-0', el => el.textContent);
+    const invitesTab = await page.$('#dtab-invites-0');
+    assert.ok(invitesTab, '有台账时应出现「邀请情况」标签');
+    assert.equal(await page.$eval('#dpanel-invites-0', el => el.style.display), 'none', '台账面板默认隐藏');
+    await page.click('#dtab-invites-0');
+    await page.waitForFunction(() => document.getElementById('dpanel-invites-0').style.display !== 'none', { timeout: 8000 });
+    const tableText = await page.$eval('#dpanel-invites-0', el => el.textContent);
+    assert.match(tableText, /共 2 人.*¥40\.00.*¥38\.22/s, '台账头部应带汇总');
     assert.match(tableText, /v\*\*\*\*2.*2026-06-12 10:02.*¥38\.22.*已发放/s, '台账行应完整展示');
     assert.match(tableText, /x\*\*\*\*9.*¥1\.78.*待发放/s, '待发放状态应展示');
     if (out) await page.screenshot({ path: path.join(out, 'glm-invite-detail.png') });

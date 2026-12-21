@@ -143,15 +143,14 @@ test('fetchGLMExpire 携带拼好模活动邀请(官方链接原样透传 + 台�
     });
 });
 
-test('fetchGLMExpire 拼好模台账 404 时软失败:统计缺席,邀请码照常', async function() {
+test('fetchGLMExpire 拼好模台账 404(Key 接入权限不足)时:campaign 整体置 null,功能隐藏', async function() {
     var saved = fissionReward;
     fissionReward = null;
     var result = await api._fetchGLMExpire(glmAccount, 0);
     fissionReward = saved;
     assert.equal(result.success, true);
-    assert.equal(result.campaign.inviteCode, 'HX44VX6Q0S');
-    assert.equal(result.campaign.invitedTotal, undefined);
-    assert.equal(result.campaign.rewards, undefined);
+    assert.equal(result.campaign, null);
+    assert.equal(result.expireTime, '2026-10-28 10:00:00');
 });
 
 test('fetchGLMExpire 拼好模接口 404(活动下线)时软失败:campaign 为 null,到期照常', async function() {
