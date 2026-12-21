@@ -410,18 +410,18 @@ async function glmSubscriptionInfo(account, index) {
 // 拉取拼好模活动邀请码 + 奖励台账(均软失败):返回 {inviteCode, inviteUrl, invitedTotal?,
 // rewardTotal?, rewardIssued?, rewards?} 或 null。inviteUrl 用官方返回值原样
 // (勿自拼——活动页路径/参数名官方可能调整);台账失败只少统计,邀请码照常展示。
+// 两个请求串行:token 过期时由邀请码请求触发一次自动重登并回写,台账直接复用新
+// token——并行会触发双重重登,登录接口被限流时台账会白白失败。
 async function glmCampaign(account, index) {
-    var invitePromise = glmApiJson(account, index, function(acc) {
+    var inviteJson = await glmApiJson(account, index, function(acc) {
         return httpsGet(fissionInviteUrl(), makeHeaders(acc));
     }).catch(function() { return null; });
-    var rewardPromise = glmApiJson(account, index, function(acc) {
-        return httpsGet(fissionRewardUrl(), makeHeaders(acc));
-    }).then(parseGlmCampaignRewards).catch(function() { return null; });
-    var results = await Promise.all([invitePromise, rewardPromise]);
-    var data = results[0] && results[0].data;
+    var data = inviteJson && inviteJson.data;
     if (!data || !data.inviteCode || !data.inviteUrl) return null;
     var campaign = { inviteCode: String(data.inviteCode), inviteUrl: String(data.inviteUrl) };
-    var rewards = results[1];
+    var rewards = await glmApiJson(account, index, function(acc) {
+        return httpsGet(fissionRewardUrl(), makeHeaders(acc));
+    }).then(parseGlmCampaignRewards).catch(function() { return null; });
     if (rewards) {
         campaign.invitedTotal = rewards.invitedTotal;
         campaign.rewardTotal = rewards.rewardTotal;
