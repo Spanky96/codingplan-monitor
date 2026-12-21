@@ -253,3 +253,44 @@ test('absent charges do not create a misleading pie or allocate an official quot
     await turn();
     assert.match(result(), /本期暂无用量/);
 });
+
+test('admin merge config groups rows in the pie, is skipped when masked and saves via the key endpoint', async () => {
+    const { ui, calls, charts, el, click, result } = setup();
+    ui.isAdmin = () => true;
+    ui.FEATURES = { relayEnabled: false, relaySubscriptionUsageEnabled: false, relaySubscriptionTelemetryEnabled: false };
+    ui.API_PREFIX = '';
+    ui.authHeaders = () => ({ 'x-test': '1' });
+    const puts = [];
+    ui.fetch = (url, init) => new Promise(resolve => {
+        puts.push({ url, body: JSON.parse(init.body) });
+        resolve({ status: 200, ok: true, json: () => Promise.resolve({ success: true }) });
+    });
+    const merged = { ...data, userMerges: [{ users: ['Bob', '其他（站外估算）'], showname: '合并组' }] };
+    ui.openRelaySubscriptionDetail('r');
+    calls[0].respond(merged);
+    await turn();
+    // Bob($1) + 站外折算($1.6) → 合并组 $2.6,占比 81.3%;站外行不再单独出现
+    const slice = charts[0].config.series[0].data.find(row => row.name === '合并组');
+    assert.equal(slice.value, 2.6);
+    assert.doesNotMatch(charts[0].config.series[0].data.map(row => row.name).join(), /其他（站外估算）/);
+    assert.match(charts[0].config.tooltip.formatter({ dataIndex: 0 }), /合并组.*81\.3%.*\$2\.60/);
+    // 编辑器入口存在,打开后按当前配置回显
+    assert.match(el('relayUserUsage').innerHTML, /data-merges/);
+    click({ merges: '' });
+    assert.equal(el('ruMergeInput').value, '合并组 = Bob, 其他（站外估算）');
+    // 改配置保存:PUT 按不透明 key 发送,成功后当前视图自动重载
+    el('ruMergeInput').value = '仰一鸣 = Bob, 其他（站外估算）, <Alice>';
+    ui.saveRelayUserMerges();
+    await turn(); await turn();
+    assert.deepEqual(puts, [{ url: '/api/relay/subscriptions/user-merges/r',
+        body: { userMerges: [{ users: ['Bob', '其他（站外估算）', '<Alice>'], showname: '仰一鸣' }] } }]);
+    assert.equal(calls.length, 2, 'saving reloads the report with the new merges');
+    calls[1].respond(merged);
+    await turn();
+    // 脱敏视图整体跳过合并:配置不生效,真实成员名与合并名都不外泄
+    ui._privacyMode = true;
+    ui.syncRelaySubscriptionDetail();
+    await turn();
+    assert.doesNotMatch(result(), /合并组|仰一鸣|Bob|Alice/);
+    assert.match(result(), /用户1/);
+});

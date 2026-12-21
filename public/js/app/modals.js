@@ -43,6 +43,6 @@
     document.getElementById('modalOverlay').addEventListener('click', function(e){ if(e.target===e.currentTarget) closeModal('modalOverlay'); });
     document.addEventListener('keydown', function(e) {
       if (e.key !== 'Escape' || document.getElementById('affinityEditor').open) return;
-      ['pwdOverlay','modalOverlay','mgmtOverlay','telecomLoginOverlay','weightOverlay','schedulerOverlay','affinityOverlay','relayChartOverlay','batchIpOverlay'].forEach(closeModal);
+      ['pwdOverlay','modalOverlay','mgmtOverlay','telecomLoginOverlay','weightOverlay','schedulerOverlay','affinityOverlay','relayChartOverlay','batchIpOverlay','ruMergeOverlay'].forEach(closeModal);
     });
 

@@ -21,6 +21,27 @@ function relayReportTokens(value) {
     + (billion ? 'B' : 'M');
 }
 
+// 管理员配置的合并规则：命中成员的数值求和，显示名取配置的 showname。
+// 隐私脱敏视图必须整体跳过——成员名是真实用户名，脱敏行名对不上配置，
+// 且部分命中时会把真实名带进脱敏视图。
+function relayApplyUserMerges(rows, merges) {
+  if (!Array.isArray(merges)) return rows;
+  for (const merge of merges) {
+    if (!merge || !Array.isArray(merge.users) || !merge.users.length || !merge.showname) continue;
+    let merged = null;
+    rows = rows.reduce(function(acc, row) {
+      if (!merge.users.includes(row.name)) { acc.push(row); return acc; }
+      if (!merged) merged = { ...row, name: merge.showname };
+      else ['cost', 'charged', 'tokens', 'images', 'imageRequests', 'requests'].forEach(function(field) {
+        if (row[field] != null) merged[field] = (merged[field] || 0) + row[field];
+      });
+      return acc;
+    }, []);
+    if (merged) rows.push(merged);
+  }
+  return rows;
+}
+
 // 所有视图使用相同的扣费权重。分配匿名序号后再排序，切换视图不改变用户身份。
 function relayReportStats(report, masked) {
   var other = report.other;
@@ -42,6 +63,7 @@ function relayReportStats(report, masked) {
     totals[id] += other[id];
   });
   if (outside) rows.push(outside);
+  if (!masked && Array.isArray(report.userMerges)) rows = relayApplyUserMerges(rows, report.userMerges);
   var basis = relayReportBasis(report);
   rows.sort(function(a, b) { return (b.charged || 0) - (a.charged || 0); });
   rows.forEach(function(row) {
@@ -203,6 +225,7 @@ function createRelayUserUsageView(key, root) {
   var listVersion = -1, masked, theme, serverMasked = false, available = [];
   var session = captureAdminSession();
   root.innerHTML = '<div class="ru-head"><h3>用户用量</h3><span class="ru-info"></span>'
+    + (isAdmin() ? '<button type="button" data-merges title="配置用户合并展示（管理员）">合并用户</button>' : '')
     + '<button type="button" data-reload>刷新</button></div>'
     + '<div class="ru-filters"><div class="rc-seg" role="group" aria-label="统计周期"></div>'
     + '<select aria-label="选择本期或历史周期（北京时间）" hidden></select></div>'
@@ -329,6 +352,8 @@ function createRelayUserUsageView(key, root) {
       report = data;
       cycle = data.cycle;
       available = data.cycles;
+      // 合并配置随报表下发:缓存给「合并用户」编辑器回显(按视图 key 隔离)
+      _ruMergeConfigs[key] = Array.isArray(data.userMerges) ? data.userMerges : [];
       renderControls();
       render();
     } catch (error) {
@@ -352,6 +377,7 @@ function createRelayUserUsageView(key, root) {
     if (!button || button.getAttribute('aria-pressed') === 'true') return;
     var action = button.dataset;
     if (action.reload !== undefined) { load(!!report); return; }
+    if (action.merges !== undefined) { openRelayUserMerges(key); return; }
     if (action.cycle) {
       cycle = action.cycle;
       periodId = '';
@@ -376,6 +402,7 @@ function createRelayUserUsageView(key, root) {
       if (report && (masked !== (_privacyMode || _privacyForced || serverMasked) || theme !== currentTheme())) render();
       if (request === 0 || (!relayUsagePending && !loading && relayUsageRequest !== listVersion)) load(!!report);
     },
+    reload: function() { load(false); },
     destroy: function() {
       request++;
       report = null;
@@ -383,4 +410,56 @@ function createRelayUserUsageView(key, root) {
       root.innerHTML = '';
     }
   };
+}
+
+// ============ 用户合并配置(管理员)============
+// 配置随订阅落盘(服务端),编辑器一行一条:显示名 = 用户A, 用户B, ...
+// 空内容 = 清空全部合并;配置保存后当前视图立即按新规则重载。
+var _ruMergeKey = null;
+var _ruMergeConfigs = {};
+
+function relayMergeLinesToConfig(text) {
+  return String(text || '').split('\n').map(function(line) { return line.trim(); }).filter(Boolean)
+    .map(function(line) {
+      var eq = line.indexOf('=');
+      if (eq <= 0) return null;
+      var showname = line.slice(0, eq).trim();
+      var users = line.slice(eq + 1).split(/[,,]/).map(function(name) { return name.trim(); }).filter(Boolean);
+      if (!showname || !users.length) return null;
+      return { users: users, showname: showname };
+    }).filter(Boolean);
+}
+
+function relayMergeConfigToLines(merges) {
+  return (merges || []).map(function(merge) { return merge.showname + ' = ' + merge.users.join(', '); }).join('\n');
+}
+
+function openRelayUserMerges(key) {
+  if (!isAdmin()) return;
+  _ruMergeKey = key;
+  document.getElementById('ruMergeInput').value = relayMergeConfigToLines(_ruMergeConfigs[key]);
+  document.getElementById('ruMergeOverlay').classList.add('active');
+}
+
+function saveRelayUserMerges() {
+  var key = _ruMergeKey;
+  if (!key) return;
+  var merges = relayMergeLinesToConfig(document.getElementById('ruMergeInput').value);
+  var session = captureAdminSession();
+  fetch(API_PREFIX + RELAY_SUBSCRIPTIONS_PATH + '/user-merges/' + encodeURIComponent(key), {
+    method: 'PUT', headers: authHeaders(), body: JSON.stringify({ userMerges: merges.length ? merges : null })
+  })
+    .then(function(r) {
+      if (r.status === 401) { logoutAdmin(); return null; }
+      if (r.ok) return r.json();
+      return r.json().then(function(d) { throw new Error(d && d.error ? d.error : ('HTTP ' + r.status)); },
+        function() { throw new Error('HTTP ' + r.status); });
+    })
+    .then(function(d) {
+      if (!d || !isCurrentAdminSession(session)) return;
+      closeModal('ruMergeOverlay');
+      // 本地先按新配置重渲(报表缓存仍带旧值,重载后与服务端一致)
+      if (relayUserUsageView) relayUserUsageView.reload();
+    })
+    .catch(function(e) { if (isCurrentAdminSession(session)) alert('保存失败: ' + e.message); });
 }

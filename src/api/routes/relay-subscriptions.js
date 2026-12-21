@@ -5,7 +5,7 @@ const config = require('../../config');
 const weights = require('../../weights');
 const { checkAuth, isAuthed } = require('../auth');
 const privacy = require('../privacy');
-const { isId, isSubscriptionKey, registeredPlanLabel, OPENAI_PLAN_LABELS, hasUnlimitedFiveHour, weightConfigRecord, supportsAutoFast } = require('../relay-subscription-data');
+const { isId, isSubscriptionKey, registeredPlanLabel, OPENAI_PLAN_LABELS, hasUnlimitedFiveHour, weightConfigRecord, userMergesRecord, supportsAutoFast } = require('../relay-subscription-data');
 const { createSubscriptionStore } = require('../relay-subscription-store');
 const { createRelaySubscriptionClient, RelayRequestError, PAGE_SIZE } = require('../relay-subscription-client');
 const { createSubscriptionUsage } = require('../relay-subscription-usage');
@@ -192,6 +192,24 @@ function registerManager(app, store, client, usage) {
         store.update(row.id, { weightConfig: changes.weightConfig });
         res.json({ success: true });
     }));
+
+    // 用户用量合并配置(管理员,按不透明 key):[{users:[真实用户名...], showname}]。
+    // userMerges: null/[] = 清空。看板项不暴露中转站账号 ID,与权重配置同一套 key 语义。
+    app.put(SUBSCRIPTIONS_ROUTE + '/user-merges/:key', adminMiddleware, enableImport, parseBody, responseHandler((req, res) => {
+        const key = req.params.key;
+        const body = req.body;
+        const fields = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
+        if (!isSubscriptionKey(key) || fields.length !== 1 || fields[0] !== 'userMerges') {
+            return res.status(400).json({ error: '合并配置无效' });
+        }
+        const raw = body.userMerges;
+        const merges = raw === null ? null : userMergesRecord(raw);
+        if (raw !== null && merges === undefined) return res.status(400).json({ error: '合并配置格式无效' });
+        const row = store.list().find(link => link.key === key);
+        if (!row) return res.status(404).json({ error: '未找到监控关联' });
+        store.update(row.id, { userMerges: merges?.length ? merges : null });
+        res.json({ success: true });
+    }));
 }
 
 function registerMonitoring(app, store, usage, details) {
@@ -249,7 +267,8 @@ function registerUserUsage(app, store, usage, details) {
         }
         if (!link()) return missing();
         if (!result) return res.status(404).json({ error: '未找到该周期的用量' });
-        res.json(result);
+        // 合并配置随报表下发:前端按名称合并展示(隐私脱敏视图由前端跳过,避免真实名外泄)
+        res.json({ ...result, userMerges: Array.isArray(row.userMerges) ? row.userMerges : [] });
     }));
     details.start(store, usage);
 }

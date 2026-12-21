@@ -634,6 +634,40 @@ test('user breakdown is LAN-only even for admins, allowlisted and rechecked afte
     for (const file of await readdir(dir)) assertRedacted(await readFile(join(dir, file), 'utf8'));
 });
 
+test('user merge config is saved per opaque key, served with the report and validated', { timeout: TIMEOUT_MS }, async t => {
+    const relay = await fakeRelay(t, [account(106)], {
+        batch: ({ account_ids }) => ({ usage: Object.fromEntries(account_ids.map(id => [id, validUsage()])) }),
+        userSnapshot: async ({ ranges }) => {
+            const now = Date.now();
+            return {
+                created_at: new Date(now - 86400000), observed_at: new Date(now), generated_at: new Date(now),
+                subscription_expires_at: new Date(now + 5 * 86400000),
+                seven_day: { resets_at: new Date(now + 2 * 86400000), used_percent: 40 },
+                results: ranges.map(() => [{ id: 5, name: 'Test user', account_id: 106, email: ACCOUNT_EMAIL,
+                    cost: 8.5, charged: 1.7, tokens: 304, requests: 4, imageRequests: 1, images: 2 }])
+            };
+        }
+    });
+    const dir = await fixtureDir(t);
+    const app = await startApp(t, dir, relay.baseUrl, { userUsageIds: '106' });
+    await select(app, 106, true);
+    const [item] = json(await app.request(USAGE)).items;
+    const detail = SUBSCRIPTIONS + '/' + item.key + '/user-usage';
+    const merges = [{ users: ['Test user', '其他（站外估算）'], showname: '合并展示' }];
+    assert.deepEqual(json(await app.request(`${SUBSCRIPTIONS}/user-merges/${item.key}`, { method: 'PUT', body: { userMerges: merges } })), { success: true });
+    assert.deepEqual(json(await app.request(detail)).userMerges, merges);
+    const stored = JSON.parse(await readFile(join(dir, 'accounts.json.relay-subscriptions.json'), 'utf8'));
+    assert.deepEqual(stored.items[0].userMerges, merges);
+    // 非法结构被拒;空数组与 null 都表示清空
+    json(await app.request(`${SUBSCRIPTIONS}/user-merges/${item.key}`, { method: 'PUT', body: { userMerges: [{ users: 'x', showname: '' }] } }), 400);
+    json(await app.request(`${SUBSCRIPTIONS}/user-merges/${item.key}`, { method: 'PUT', body: { userMerges: 'x' } }), 400);
+    json(await app.request(`${SUBSCRIPTIONS}/user-merges/${item.key}`, { method: 'PUT', body: { weightConfig: {} } }), 400);
+    json(await app.request(`${SUBSCRIPTIONS}/user-merges/relay-00000000-0000-0000-0000-000000000000`, { method: 'PUT', body: { userMerges: null } }), 404);
+    assert.deepEqual(json(await app.request(`${SUBSCRIPTIONS}/user-merges/${item.key}`, { method: 'PUT', body: { userMerges: [] } })), { success: true });
+    assert.deepEqual(json(await app.request(detail)).userMerges, []);
+    assert.equal((await readFile(join(dir, 'accounts.json.relay-subscriptions.json'), 'utf8')).includes('userMerges'), false);
+});
+
 test('auto Fast is scoped to the exact linked account, survives relinking and sends only one boolean', { timeout: TIMEOUT_MS }, async t => {
     const rows = ['oauth', 'apikey', 'setup-token'].map((type, i) => ({
         ...account(i + 1, 'Same name'), type, openai_auto_fast: false, can_write_openai_auto_fast: true,

@@ -58,14 +58,34 @@ function weightConfigRecord(value) {
     return weights.getWeightConfig({ weightConfig: value });
 }
 
+// 用户用量合并配置归一化:[{users:[真实用户名...], showname:展示名}]。
+// 名称按上游快照的 label 口径 trim+截断(与 normalizeUsers 一致),条目内去重;
+// 非法结构返回 undefined;合法返回数组(可为空=清空)。展示名/成员上限防配置膨胀。
+function userMergesRecord(value) {
+    if (!Array.isArray(value) || value.length > 20) return undefined;
+    const merges = [];
+    for (const entry of value) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined;
+        const showname = typeof entry.showname === 'string' ? entry.showname.trim().slice(0, 100) : '';
+        const users = Array.isArray(entry.users)
+            ? [...new Set(entry.users.map(name => typeof name === 'string' ? name.trim().slice(0, 100) : '').filter(Boolean))]
+            : null;
+        if (!showname || !users || !users.length) return undefined;
+        merges.push({ users, showname });
+    }
+    return merges;
+}
+
 function importRecord(row) {
     const metadata = accountMetadata(row);
     if (!metadata || typeof row.isPublic !== 'boolean' || !isSubscriptionKey(row.key)
         || typeof row.relay !== 'string' || !/^[a-f0-9]{64}$/.test(row.relay)) return null;
     const planType = supportsRegisteredPlan(metadata) && registeredPlanLabel(row.planType) ? row.planType : undefined;
     const weightConfig = row.weightConfig === undefined ? undefined : weightConfigRecord(row.weightConfig);
+    const userMerges = row.userMerges === undefined ? undefined : userMergesRecord(row.userMerges);
     return { ...metadata, key: row.key, relay: row.relay, isPublic: row.isPublic,
-        ...(planType && { planType }), ...(weightConfig && { weightConfig }) };
+        ...(planType && { planType }), ...(weightConfig && { weightConfig }),
+        ...(userMerges?.length && { userMerges }) };
 }
 
 function quotaWindow(key, window, platform) {
@@ -84,4 +104,4 @@ function quotaWindows(usage, platform) {
     return WINDOW_KEYS.map(key => quotaWindow(key, usage[key], platform)).filter(Boolean);
 }
 
-module.exports = { isId, isSubscriptionKey, accountMetadata, importRecord, quotaWindows, registeredPlanLabel, supportsRegisteredPlan, supportsAutoFast, OPENAI_PLAN_LABELS, hasUnlimitedFiveHour, weightConfigRecord };
+module.exports = { isId, isSubscriptionKey, accountMetadata, importRecord, quotaWindows, registeredPlanLabel, supportsRegisteredPlan, supportsAutoFast, OPENAI_PLAN_LABELS, hasUnlimitedFiveHour, weightConfigRecord, userMergesRecord };

@@ -49,12 +49,16 @@ function createSubscriptionStore(accountsFile, baseUrl) {
             if (!existing) return 'missing';
             if (changes.planType !== undefined && !supportsRegisteredPlan(existing)) return 'invalid_plan';
             const merged = { ...existing, ...changes };
-            // weightConfig: null 表示重置回默认;undefined 表示不改动。
+            // weightConfig: null 表示重置回默认;undefined 表示不改动。userMerges: null/空数组=清空。
             if (changes.weightConfig === null) delete merged.weightConfig;
+            if (changes.userMerges === null || (Array.isArray(changes.userMerges) && !changes.userMerges.length)) {
+                delete merged.userMerges;
+            }
             const next = importRecord(merged);
             if (!next) return 'invalid_plan';
             const changed = next.isPublic !== existing.isPublic || next.planType !== existing.planType
-                || JSON.stringify(next.weightConfig || null) !== JSON.stringify(existing.weightConfig || null);
+                || JSON.stringify(next.weightConfig || null) !== JSON.stringify(existing.weightConfig || null)
+                || JSON.stringify(next.userMerges || null) !== JSON.stringify(existing.userMerges || null);
             if (changed) {
                 write(items.map(item => item === existing ? next : item));
             }
