@@ -215,8 +215,13 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
         // A deeply overdrawn week or a busy short window should not attract
         // concurrent spillover each time the higher-weight accounts fill up.
         // A fast burn is exempt: it is spending the window on purpose.
+        // quotaPaced tells the affinity router the same story: a paced account
+        // must not keep receiving new visitor bindings while it stretches its
+        // remaining weekly quota on one slot.
         const lead = row.weeklyPace?.workAheadPct;
-        if (policy.mode === 'auto' && !fast && lead >= FLASH_LEAD && (lead >= 20 || short?.used >= 60 || allocation.shortProtection)) {
+        const quotaPaced = policy.mode === 'auto' && !fast && lead >= FLASH_LEAD
+            && (lead >= 20 || short?.used >= 60 || allocation.shortProtection);
+        if (quotaPaced) {
             allocation.concurrency = 1;
             allocation.concurrencyReason = '周额度超前，保留一个承接槽位';
         }
@@ -258,7 +263,7 @@ function plan({ config, accounts, usage, telemetry = {}, previous = {}, previous
         if (!reasons.length) reasons.push('按周剩余额度与重置时间分流，保持多账号均衡');
         if (live.limited) { state = 'cooldown'; raw *= 0.25; }
         reasons.push('并发 ' + allocation.concurrency + '/' + allocation.concurrencyCeiling + '：' + allocation.concurrencyReason);
-        Object.assign(row, allocation, { state, reasons, raw, fast });
+        Object.assign(row, allocation, { state, reasons, raw, fast, quotaPaced });
     }
     const primaryReady = rows.filter(r => r.role === 'primary' && r.nativeChannels && r.raw > 0 && !r.limited);
     const hasPrimary = primaryReady.length > 0;

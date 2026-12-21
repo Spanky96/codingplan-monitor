@@ -56,7 +56,8 @@ test('overview includes empty valid targets and distinguishes pool overflow from
         { name: 'team', teamEdition: true }, { name: 'other', platform: 'qwen' },
         { name: 'frozen', risk: { level: 4 } }, 'frozen']);
     assert.deepEqual(affinity.overview().targets, [
-        { name: A, tier: 'clean' }, { name: B, tier: 'clean' }, { name: C, tier: 'calm' }
+        { name: A, tier: 'clean', quotaPaced: false }, { name: B, tier: 'clean', quotaPaced: false },
+        { name: C, tier: 'calm', quotaPaced: false }
     ]);
     accounts([A, B]);
     ips.push({ ...guest(8), requests: 1 }, { ...guest(9), ip: '10.bad.ip' });

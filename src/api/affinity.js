@@ -15,6 +15,7 @@ var config = require('../config');
 var { httpGetJSON } = require('../lib/http');
 var { readAccounts } = require('./accounts');
 var { riskTier } = require('../scheduler/adaptation');
+var { read: readSchedulerState } = require('../scheduler/store');
 
 var stateFile = path.join(path.dirname(config.accountsFile), 'affinity-state.json');
 
@@ -111,7 +112,11 @@ function visitorOf(entry, now = Date.now()) {
 
 // 目标账号:智谱个人版,按风控档位排序(干净优先;冻结不参与)。自动分配时
 // 冷静/观测账号只接低用量访客，管理员可确认风险后手动固定主用户。
-function targetAccounts(accounts, now) {
+// quotaPaced:调度器因周额度超前把并发压到承接槽位的账号。它正在省额度,
+// 亲和继续喂新绑定只会把请求堵在被降速的并发上限上,所以不再承接自动分配;
+// 管理员固定仍然允许(checkPin 会提示风险)。
+function targetAccounts(accounts, now, pacedNames) {
+    var paced = pacedNames || new Set();
     var tierOrder = { clean: 0, watch: 1, calm: 2, frozen: 3 };
     var byName = new Map();
     // 中转站按名称匹配。同名记录共用一个编组，遵守其中最严格的风控档位。
@@ -121,7 +126,7 @@ function targetAccounts(accounts, now) {
         if (!name) continue;
         var tier = riskTier(a, now) || 'clean';
         if (!byName.has(name) || tierOrder[tier] > tierOrder[byName.get(name).tier]) {
-            byName.set(name, { name, tier });
+            byName.set(name, { name, tier, quotaPaced: paced.has(name) });
         }
     }
     return Array.from(byName.values())
@@ -131,9 +136,21 @@ function targetAccounts(accounts, now) {
         });
 }
 
+// 调度计划里被周额度配速的账号名单。读不到计划(未启用调度/状态文件缺失)
+// 时返回空集合:亲和退回旧行为,而不是拒绝分配。
+function quotaPacedNames() {
+    try {
+        var rows = (readSchedulerState().plan || {}).rows || [];
+        return new Set(rows.filter(function(r) { return r && r.quotaPaced; }).map(function(r) { return r.name; }));
+    } catch (_) {
+        return new Set();
+    }
+}
+
 // 日均阈值只是地板。固定后仍按干净账号数取前 N 名，避免普通访客一固定就抢占主位。
+// 周额度配速中的干净账号不出主位:它的承接能力被调度压到了一个槽位。
 function markHighUsage(visitors, targets) {
-    var slots = targets.filter(function(t) { return t.tier === 'clean'; }).length;
+    var slots = targets.filter(function(t) { return t.tier === 'clean' && !t.quotaPaced; }).length;
     visitors.sort(function(a, b) {
         return b.dailyTokens - a.dailyTokens || a.ip.localeCompare(b.ip);
     }).forEach(function(v, i) {
@@ -141,10 +158,10 @@ function markHighUsage(visitors, targets) {
     });
 }
 
-function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), previousBindings }) {
+function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), previousBindings, pacedNames }) {
     var allVisitors = (snapshot.ips || []).map(function(entry) { return visitorOf(entry, now); });
     var byIp = new Map(allVisitors.filter(function(v) { return v.manualEligible; }).map(function(v) { return [v.ip, v]; }));
-    var targets = targetAccounts(accounts, now);
+    var targets = targetAccounts(accounts, now, pacedNames);
     var byName = new Map();
     targets.forEach(function(t) {
         t.load = 0;
@@ -184,6 +201,7 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
         var high = role === 'high';
         var pool = visitors.filter(function(v) { return !assigned[v.ip] && v.highUsage === high; });
         function slots(t) {
+            if (t.quotaPaced) return 0;
             if (t.count >= maxCohort) return 0;
             return high ? (t.hasHigh ? 0 : 1) : maxCohort - t.count;
         }
@@ -299,6 +317,8 @@ function checkPin(edit, plan, targets) {
     var visitor = plan.details.find(function(d) { return d.ip === edit.ip; });
     var warnings = [];
     if (!visitor.eligible) warnings.push('访客未满一天或访问次数不足');
+    var pinnedTarget = targets.find(function(t) { return t.name === edit.account; });
+    if (pinnedTarget && pinnedTarget.quotaPaced) warnings.push('该账号周额度超前已被调度降速,固定后访客可能排队');
     if (visitor.highUsage) {
         var target = targets.find(function(t) { return t.name === edit.account; });
         if (target.tier !== 'clean') warnings.push('高用量访客将固定到' + (target.tier === 'calm' ? '冷静' : '观测') + '账号');
@@ -323,10 +343,11 @@ async function runAssignment(force, edit) {
     var snapshot = await fetchIpUsageSnapshot();
     var accounts = readAccounts();
     var now = Date.now();
+    var paced = quotaPacedNames();
     var previous = state.current && state.current.bindings;
     // 启动、周期刷新和拖动都尽量保留原组。只有管理员点“重新分配”才全面重排。
-    var plan = computeAssignment({ snapshot, accounts, pins, now, previousBindings: edit || !force ? previous : undefined });
-    if (edit && edit.account) checkPin(edit, plan, targetAccounts(accounts, now));
+    var plan = computeAssignment({ snapshot, accounts, pins, now, previousBindings: edit || !force ? previous : undefined, pacedNames: paced });
+    if (edit && edit.account) checkPin(edit, plan, targetAccounts(accounts, now, paced));
 
     var changed = !isDeepStrictEqual(previous, plan.bindings);
     var stale = !state.lastPushedAt || now - state.lastPushedAt > RESYNC_HOURS * 3600000;
@@ -401,7 +422,7 @@ function start() {
 
 function overview() {
     var state = readState();
-    var targets = targetAccounts(readAccounts(), Date.now());
+    var targets = targetAccounts(readAccounts(), Date.now(), quotaPacedNames());
     // 兼容升级前的已推送方案。实际保存会再拉最新快照并重新校验。
     if (state.current) {
         var overflow = (state.current.unassigned || []).filter(function(v) {
@@ -451,7 +472,7 @@ async function setTodayPriority(account) {
     if (!config.relayEnabled || !config.schedulerSyncToken) throw new PinError('尚未配置中转站');
     if (account !== null) {
         if (typeof account !== 'string' || !account.trim()) throw new PinError('账号名无效', 400);
-        if (!targetAccounts(readAccounts(), Date.now()).some(t => t.name === account)) {
+        if (!targetAccounts(readAccounts(), Date.now(), quotaPacedNames()).some(t => t.name === account)) {
             throw new PinError('目标账号不存在、已冻结或不属于智谱个人账号');
         }
     }

@@ -32,6 +32,8 @@ test('realistic rollover reverses the old weights in one plan and heavy overuse 
     assert.ok(rows.Reset.weight > rows.Ahead.weight && rows.Ahead.weight >= rows.Heavy.weight);
     assert.ok(rows.Ahead.weight <= rows.Reset.weight / 10 + 0.05);
     assert.equal(rows.Heavy.concurrency, 1);
+    assert.equal(rows.Heavy.quotaPaced, true, '周额度超前降并发时打配速标记');
+    assert.equal(rows.Reset.quotaPaced, false, '进度正常的账号不带配速标记');
     assert.equal(rows.Heavy.effectiveMode,'auto');
     assert.match(rows.Heavy.reasons.join(' '), /超出工作水位/);
     p.config.accounts[2].paused = true;
@@ -42,6 +44,7 @@ test('realistic rollover reverses the old weights in one plan and heavy overuse 
     rows = byName(plan(p).rows);
     assert.ok(rows.Heavy.weight > rows.Ahead.weight);
     assert.equal(rows.Heavy.weeklyPace.workAheadPct,0);
+    assert.equal(rows.Heavy.quotaPaced, false, '周额度恢复后配速标记消失');
 });
 
 test('model decisions match unrounded weekly progress and all-Flash overrides every account', () => {

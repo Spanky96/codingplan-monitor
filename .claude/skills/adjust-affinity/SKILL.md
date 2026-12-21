@@ -10,6 +10,7 @@ description: 查看或调整智谱账号的「访客 IP → 首选账号」亲�
 ## 背景与文件
 
 - 分配大脑:`src/api/affinity.js`(computeAssignment 纯函数 + recompute 编排);自动重排默认每 24h(`AFFINITY_REBALANCE_HOURS`,0 关闭)。
+- **周额度配速联动(2026-12-21)**:调度器因周额度超前把并发压到承接槽位的账号(plan 行 `quotaPaced: true`)不再接收自动绑定,防止把请求堵在降速的并发上限上(如闲鱼 sunso 事件);管理员 pin 仍可用但需确认风险。若发现某账号「在 targets 里带 quotaPaced 却仍被绑定」,先查 `scheduler-state.json` 的 plan.rows 再看是否 pin。
 - 状态:`data/affinity-state.json`(线上在服务器 `/home/lwroot0/codingplan-monitor/data/affinity-state.json`)——`current`(当前分配+每个绑定的 reason)、`history`(最近 50 次变更)、`pins`(管理员固定)。
 - 中转站执行:网关选号 Layer 1.4 按请求 IP 查 settings 表 `user_account_affinity`(JSON `{IP: [账号名前缀]}`),由监控端经 `POST /api/smart-scheduling/affinity`(X-Scheduler-Token)推送。
 - 数据源:中转站 `GET /api/ip-usage-snapshot`(ACTIVITY_SNAPSHOT_TOKEN 门禁,usage_logs 按 ip_address 聚合)。

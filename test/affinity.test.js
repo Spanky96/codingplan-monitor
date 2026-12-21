@@ -107,6 +107,24 @@ test('pins survive rebalancing; stale pins are dropped with reasons', () => {
     assert.ok(plan.bindings['192.168.0.14'] === undefined || plan.bindings['192.168.0.14'][0] !== 'glm1-仰一鸣', '冻结账号不出现在绑定里');
 });
 
+test('quota-paced accounts stop taking auto bindings; high slots shrink', () => {
+    const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW,
+        pacedNames: new Set(['glm4-徐松健']) });
+    assert.ok(!plan.details.some(d => d.account === 'glm4-徐松健' && d.role !== 'pinned'),
+        '周额度配速中的账号不接收自动绑定');
+    const high = plan.details.filter(d => d.role === 'high');
+    assert.equal(high.length, 1, '高用量主位只数未配速的干净账号');
+    assert.ok(high.every(d => d.account === 'glm6-冯磊'), '高位落在未配速的干净账号');
+});
+
+test('pins may still target quota-paced accounts without consuming a high slot', () => {
+    const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW,
+        pins: { '192.168.0.11': 'glm4-徐松健' }, pacedNames: new Set(['glm4-徐松健']) });
+    const pinned = plan.details.find(d => d.role === 'pinned');
+    assert.ok(pinned && pinned.account === 'glm4-徐松健', '管理员固定到配速账号仍保留');
+    assert.equal(plan.details.filter(d => d.role === 'high').length, 0, '配速账号上的固定主用户不占高位名额');
+});
+
 test('recompute pushes changed bindings and skips identical ones', async () => {
     fs.writeFileSync(process.env.ACCOUNTS_FILE, JSON.stringify({ accounts: accounts() }));
     snapshotPayload = { ips: snapshot().ips };
@@ -148,4 +166,19 @@ test('overview exposes tunables for the admin UI', () => {
     assert.equal(overview.config.maxCohort, 5);
     assert.equal(overview.config.minVisits, 5);
     assert.equal(overview.relayConfigured, true);
+});
+
+test('pinning to a quota-paced account requires explicit risk confirmation', async () => {
+    fs.writeFileSync(path.join(tmp, 'scheduler-state.json'),
+        JSON.stringify({ plan: { rows: [{ name: 'glm4-徐松健', quotaPaced: true }] } }));
+    fs.writeFileSync(process.env.ACCOUNTS_FILE, JSON.stringify({ accounts: accounts() }));
+    snapshotPayload = { ips: snapshot().ips };
+    await assert.rejects(() => affinity.setPin('192.168.0.13', 'glm4-徐松健'),
+        err => err instanceof affinity.PinError && err.requiresRiskConfirmation === true,
+        '固定到配速账号未确认风险时拒绝');
+    const confirmed = await affinity.setPin('192.168.0.13', 'glm4-徐松健', true);
+    assert.deepEqual(confirmed.plan.bindings['192.168.0.13'], ['glm4-徐松健'], '确认后固定生效');
+    const view = affinity.overview();
+    const paced = view.targets.find(t => t.name === 'glm4-徐松健');
+    assert.ok(paced && paced.quotaPaced === true, 'overview 目标带配速标记');
 });
