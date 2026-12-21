@@ -41,6 +41,14 @@ var fissionInvite = {
     data: { campaignCode: 'fission_glmcode_sub_v1', inviteCode: 'HX44VX6Q0S',
         inviteUrl: 'https://www.bigmodel.cn/glm-coding?ic=HX44VX6Q0S' }
 };
+// 邀请奖励台账(reward/page);null 模拟接口 404
+var fissionReward = {
+    code: 200, msg: '查询成功', total: 2,
+    rows: [
+        { inviteeNickname: 'v****2', inviteTime: '2026-06-12T10:02:01.000+08:00', rewardAmount: 38.22, currency: 'CNY', rewardStatus: 'ISSUED' },
+        { inviteeNickname: 'x****9', inviteTime: '2026-05-20T10:02:30.000+08:00', rewardAmount: 1.78, currency: 'CNY', rewardStatus: 'PENDING' }
+    ]
+};
 
 function respond(statusCode, body) {
     var listeners = { data: [], end: [] };
@@ -75,6 +83,10 @@ function fakeRequest(opts, cb) {
             if (pathName.indexOf('/api/biz/fission/invite-code/') >= 0) {
                 if (!fissionInvite) return cb(respond(404, { msg: 'not found' }));
                 return cb(respond(200, fissionInvite));
+            }
+            if (pathName.indexOf('/api/biz/reward/page') >= 0) {
+                if (!fissionReward) return cb(respond(404, { msg: 'not found' }));
+                return cb(respond(200, fissionReward));
             }
             return cb(respond(404, { msg: 'not found' }));
         }
@@ -118,9 +130,28 @@ test('fetchGLMExpire 透传订阅列表的 autoRenew', async function() {
     assert.equal(result.inviteCode, 'JT8NTJ6TC5');
 });
 
-test('fetchGLMExpire 携带拼好模活动邀请(fission 接口的官方链接原样透传)', async function() {
+test('fetchGLMExpire 携带拼好模活动邀请(官方链接原样透传 + 台账统计)', async function() {
     var result = await api._fetchGLMExpire(glmAccount, 0);
-    assert.deepEqual(result.campaign, { inviteCode: 'HX44VX6Q0S', inviteUrl: 'https://www.bigmodel.cn/glm-coding?ic=HX44VX6Q0S' });
+    assert.deepEqual(result.campaign, {
+        inviteCode: 'HX44VX6Q0S',
+        inviteUrl: 'https://www.bigmodel.cn/glm-coding?ic=HX44VX6Q0S',
+        invitedTotal: 2, rewardTotal: 40, rewardIssued: 38.22,
+        rewards: [
+            { nickname: 'v****2', inviteTime: '2026-06-12 10:02', amount: 38.22, status: '已发放', issued: true },
+            { nickname: 'x****9', inviteTime: '2026-05-20 10:02', amount: 1.78, status: '待发放', issued: false }
+        ]
+    });
+});
+
+test('fetchGLMExpire 拼好模台账 404 时软失败:统计缺席,邀请码照常', async function() {
+    var saved = fissionReward;
+    fissionReward = null;
+    var result = await api._fetchGLMExpire(glmAccount, 0);
+    fissionReward = saved;
+    assert.equal(result.success, true);
+    assert.equal(result.campaign.inviteCode, 'HX44VX6Q0S');
+    assert.equal(result.campaign.invitedTotal, undefined);
+    assert.equal(result.campaign.rewards, undefined);
 });
 
 test('fetchGLMExpire 拼好模接口 404(活动下线)时软失败:campaign 为 null,到期照常', async function() {

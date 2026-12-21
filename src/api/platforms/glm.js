@@ -45,6 +45,38 @@ function fissionInviteUrl() {
     return 'https://bigmodel.cn/api/biz/fission/invite-code/' + FISSION_CAMPAIGN_CODE;
 }
 
+// 拼好模邀请奖励台账:total=邀请人数,rows=逐笔赠金(inviteeNickname 官方已脱敏)。
+// 人数超限暂不翻页(pageSize=300 一次取全,足够当前规模)。
+function fissionRewardUrl() {
+    return 'https://bigmodel.cn/api/biz/reward/page?campaignCode=' + FISSION_CAMPAIGN_CODE + '&page=1&pageSize=300';
+}
+
+// rewardStatus → 文案;未知状态原样展示
+var FISSION_REWARD_STATUS = { ISSUED: '已发放', PENDING: '待发放' };
+
+// 台账响应 → {invitedTotal, rewardTotal, rewardIssued, rewards[]};空台账返回 null(前端不渲染统计)。
+// inviteTime 形如 "2026-06-12T10:02:01.000+08:00",截到分钟。
+function parseGlmCampaignRewards(json) {
+    var rows = json && Array.isArray(json.rows) ? json.rows : null;
+    if (!rows || !rows.length) return null;
+    var rewards = rows.map(function(r) {
+        var status = r && r.rewardStatus;
+        return {
+            nickname: r && r.inviteeNickname ? String(r.inviteeNickname) : '-',
+            inviteTime: r && typeof r.inviteTime === 'string' ? r.inviteTime.slice(0, 16).replace('T', ' ') : null,
+            amount: Number(r && r.rewardAmount) || 0,
+            status: FISSION_REWARD_STATUS[status] || String(status || '-'),
+            issued: status === 'ISSUED'
+        };
+    });
+    return {
+        invitedTotal: Number(json.total) || rewards.length,
+        rewardTotal: rewards.reduce(function(s, r) { return s + r.amount; }, 0),
+        rewardIssued: rewards.filter(function(r) { return r.issued; }).reduce(function(s, r) { return s + r.amount; }, 0),
+        rewards: rewards
+    };
+}
+
 // 智谱账号(个人版)重置卡使用接口(官方请求体需 targetType/resetType/recordId/requestId)
 function resetCardUseUrl() {
     return 'https://bigmodel.cn/api/biz/customer-package-reset/use';
@@ -375,19 +407,28 @@ async function glmSubscriptionInfo(account, index) {
     }
 }
 
-// 拉取拼好模活动邀请码(软失败):返回 {inviteCode, inviteUrl} 或 null。
-// inviteUrl 用官方返回值原样(勿自拼——活动页路径/参数名官方可能调整)。
-async function glmCampaignInvite(account, index) {
-    try {
-        var json = await glmApiJson(account, index, function(acc) {
-            return httpsGet(fissionInviteUrl(), makeHeaders(acc));
-        });
-        var data = json && json.data;
-        if (!data || !data.inviteCode || !data.inviteUrl) return null;
-        return { inviteCode: String(data.inviteCode), inviteUrl: String(data.inviteUrl) };
-    } catch (err) {
-        return null;
+// 拉取拼好模活动邀请码 + 奖励台账(均软失败):返回 {inviteCode, inviteUrl, invitedTotal?,
+// rewardTotal?, rewardIssued?, rewards?} 或 null。inviteUrl 用官方返回值原样
+// (勿自拼——活动页路径/参数名官方可能调整);台账失败只少统计,邀请码照常展示。
+async function glmCampaign(account, index) {
+    var invitePromise = glmApiJson(account, index, function(acc) {
+        return httpsGet(fissionInviteUrl(), makeHeaders(acc));
+    }).catch(function() { return null; });
+    var rewardPromise = glmApiJson(account, index, function(acc) {
+        return httpsGet(fissionRewardUrl(), makeHeaders(acc));
+    }).then(parseGlmCampaignRewards).catch(function() { return null; });
+    var results = await Promise.all([invitePromise, rewardPromise]);
+    var data = results[0] && results[0].data;
+    if (!data || !data.inviteCode || !data.inviteUrl) return null;
+    var campaign = { inviteCode: String(data.inviteCode), inviteUrl: String(data.inviteUrl) };
+    var rewards = results[1];
+    if (rewards) {
+        campaign.invitedTotal = rewards.invitedTotal;
+        campaign.rewardTotal = rewards.rewardTotal;
+        campaign.rewardIssued = rewards.rewardIssued;
+        campaign.rewards = rewards.rewards;
     }
+    return campaign;
 }
 
 async function fetchGLMExpire(account, index) {
@@ -397,10 +438,10 @@ async function fetchGLMExpire(account, index) {
         });
         var expireTime = json.data && json.data.expireTime;
         var inviteCode = json.data && json.data.inviteCode;
-        // 订阅列表(到期兜底+自动续费)与拼好模邀请码并行;两者都软失败不影响到期展示
+        // 订阅列表(到期兜底+自动续费)与拼好模邀请(码+台账)并行;两者都软失败不影响到期展示
         var both = await Promise.all([
             glmSubscriptionInfo(account, index),
-            glmCampaignInvite(account, index)
+            glmCampaign(account, index)
         ]);
         var sub = both[0];
         var campaign = both[1];
@@ -426,6 +467,7 @@ module.exports = {
     resetCardsUrl: resetCardsUrl,
     subscriptionListUrl: subscriptionListUrl,
     fissionInviteUrl: fissionInviteUrl,
+    fissionRewardUrl: fissionRewardUrl,
     resetCardUseUrl: resetCardUseUrl,
     RESET_CARD_USE_TYPES: RESET_CARD_USE_TYPES,
     RISK_TIPS: RISK_TIPS,
@@ -449,6 +491,7 @@ module.exports = {
     glmApiJson: glmApiJson,
     glmUsageResultShell: glmUsageResultShell,
     fetchGLMUsage: fetchGLMUsage,
-    glmCampaignInvite: glmCampaignInvite,
+    glmCampaign: glmCampaign,
+    parseGlmCampaignRewards: parseGlmCampaignRewards,
     fetchGLMExpire: fetchGLMExpire
 };

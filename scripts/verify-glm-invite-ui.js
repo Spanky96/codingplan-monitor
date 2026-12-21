@@ -11,6 +11,10 @@ const puppeteer = require('puppeteer-core');
 
 const INVITE_CODE = 'HX44VX6Q0S';
 const EXPECT_URL = 'https://www.bigmodel.cn/glm-coding?ic=' + INVITE_CODE;
+const REWARDS = [
+  { nickname: 'v****2', inviteTime: '2026-06-12 10:02', amount: 38.22, status: '已发放', issued: true },
+  { nickname: 'x****9', inviteTime: '2026-05-20 10:02', amount: 1.78, status: '待发放', issued: false }
+];
 
 const accounts = [
   { name: 'glm1-拼模有码', platform: 'glm', weeklyDay: null,
@@ -20,7 +24,8 @@ const accounts = [
 ];
 const expires = [
   { expireTime: '2027-01-28 10:00:00', autoRenew: false,
-    campaign: { inviteCode: INVITE_CODE, inviteUrl: EXPECT_URL }, success: true, cachedAt: Date.now() },
+    campaign: { inviteCode: INVITE_CODE, inviteUrl: EXPECT_URL,
+      invitedTotal: 2, rewardTotal: 40, rewardIssued: 38.22, rewards: REWARDS }, success: true, cachedAt: Date.now() },
   { expireTime: '2027-02-08 10:00:00', success: true, cachedAt: Date.now() }
 ];
 
@@ -87,6 +92,21 @@ async function verify() {
     const copied = await page.evaluate(() => window.__copied);
     assert.deepEqual(copied, [EXPECT_URL], '复制内容与链接不一致');
 
+    // 邀请人数/累计赠金统计 + 点击展开台账
+    const summary = await page.evaluate(() => {
+      const sec = document.querySelector('#glmInviteUrl-0').closest('.info-section');
+      return sec.querySelector('.info-grid').textContent;
+    });
+    assert.match(summary, /邀请人数/, '应展示邀请人数');
+    assert.match(summary, /2 人/, '人数取自台账 total');
+    assert.match(summary, /¥40\.00/, '赠金为逐笔求和');
+    assert.match(summary, /已发放 ¥38\.22/, '待发放金额应带已发放说明');
+    assert.equal(await page.$eval('#glmInvites-0', el => el.style.display), 'none', '台账默认收起');
+    await page.evaluate(() => document.querySelector('#glmInviteUrl-0').closest('.info-section').querySelector('a').click());
+    await page.waitForFunction(() => document.getElementById('glmInvites-0').style.display !== 'none', { timeout: 8000 });
+    const tableText = await page.$eval('#glmInvites-0', el => el.textContent);
+    assert.match(tableText, /v\*\*\*\*2.*2026-06-12 10:02.*¥38\.22.*已发放/s, '台账行应完整展示');
+    assert.match(tableText, /x\*\*\*\*9.*¥1\.78.*待发放/s, '待发放状态应展示');
     if (out) await page.screenshot({ path: path.join(out, 'glm-invite-detail.png') });
 
     // 账号 1:expire 无 inviteCode → 整节隐藏
