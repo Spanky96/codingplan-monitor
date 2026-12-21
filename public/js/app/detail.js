@@ -660,6 +660,15 @@
         .catch(function() { if (el.isConnected) el.textContent = '获取失败'; });
     }
 
+    // 复制智谱「拼好模」邀请链接:优先取详情输入框当前值,兜底按 expireData 里的邀请码重拼
+    function copyGlmInvite(index) {
+      var exp = expireData[index];
+      var url = (document.getElementById('glmInviteUrl-' + index) || {}).value
+        || ((exp && exp.inviteCode) ? 'https://www.bigmodel.cn/glm-coding?ic=' + encodeURIComponent(String(exp.inviteCode)) : '');
+      if (!url) { alert('未获取到邀请链接'); return; }
+      clipCopy(url);
+    }
+
     function showDetail(index) {
       // Dispose existing chart if any
       if (_usageCharts[_detailIndex]) { _usageCharts[_detailIndex].dispose(); delete _usageCharts[_detailIndex]; }
@@ -735,6 +744,24 @@
         ? '<div class="keys-create"><input id="newKeyName" placeholder="Key 名称"><button onclick="createKey(' + index + ')">创建</button></div>'
         : '';
 
+      // 拼好模邀请(智谱官方拉新活动):邀请码取自 expire 抓取(trial-cards 接口随到期一起返回),
+      // 链接为官方 Coding Plan 落地页 + ic 参数(购买接口的 invitationCode 即读该参数)。
+      // 活动下线期间接口不返邀请码,整节自动隐藏。
+      var glmInviteHtml = '';
+      var exp = expireData[index];
+      if (exp && exp.success && exp.inviteCode) {
+        var glmInviteUrl = 'https://www.bigmodel.cn/glm-coding?ic=' + encodeURIComponent(String(exp.inviteCode));
+        glmInviteHtml = '<div class="info-section"><div class="info-section-title">拼好模邀请</div><div class="info-grid">'
+          + '<span class="info-label">我的邀请码</span><span class="info-value" style="font-weight:600;letter-spacing:.5px">' + esc(String(exp.inviteCode)) + '</span>'
+          + '</div>'
+          + '<div style="display:flex;gap:8px;align-items:center;margin-top:6px">'
+          + '<input class="form-input" id="glmInviteUrl-' + index + '" value="' + esc(glmInviteUrl) + '" readonly style="flex:1;font-size:12px" onclick="this.select()">'
+          + '<button class="btn-primary" style="padding:6px 14px;font-size:12px" onclick="copyGlmInvite(' + index + ')">复制链接</button>'
+          + '</div>'
+          + '<div style="font-size:11px;color:var(--text-faint);margin-top:4px">好友通过链接注册并首次订阅 GLM Coding,首单 9 折(可与包季/包年折扣同享);邀请人按好友首单实付 10% 得赠金,满 3 人起发,每满 30 人加发一轮;好友需在绑定后 72 小时内完成首单</div>'
+          + '</div>';
+      }
+
       // 智谱控制台直达:管理员点击时经 /api/console-url(checkAuth 保护)换取
       // 带 authorization token 的跳转地址,油猴脚本读取 ?token= 写入
       // bigmodel_token_production cookie 后进入后台;游客只给普通链接。
@@ -752,6 +779,7 @@
             ? '<span class="info-label">用户 ID</span><span class="info-value" id="glmCustomerId-' + index + '" style="font-size:12px;color:var(--text-mute)">获取中...</span>'
             : '')
         + '</div></div>'
+        + glmInviteHtml
         + '<div id="resetCards-' + index + '">' + resetCardsSectionHTML(acc, admin, index) + '</div>'
         + '<div class="detail-tabs">'
         + '<button class="detail-tab active" id="dtab-chart-' + index + '" onclick="switchDetailTab(\'chart\',' + index + ')">用量曲线</button>'
