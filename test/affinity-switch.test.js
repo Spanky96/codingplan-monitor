@@ -167,6 +167,45 @@ test('anchor placement prefers accounts with more weekly headroom', () => {
     assert.equal(plan.bindings['192.168.0.12'][0], 'glm4-徐松健');
 });
 
+test('anchor placement demotes over-water accounts even with lower weekly usage', () => {
+    const waterlines = new Map([
+        ['glm4-徐松健', { aheadPct: 15, weeklyUsed: 40 }],
+        ['glm6-冯磊', { aheadPct: -5, weeklyUsed: 60 }],
+        ['glm9-张军2', { aheadPct: -5, weeklyUsed: 30 }]
+    ]);
+    const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW,
+        waterlines, marginPP: 10 });
+    assert.equal(plan.bindings['192.168.0.11'][0], 'glm6-冯磊',
+        'glm4 周用量更低但已超水位(本周余量是虚的),主位让给未超水位的账号');
+});
+
+test('one switch-in per account per day prevents convergence onto a single spare', () => {
+    const waterlines = new Map([
+        ['glm4-徐松健', { aheadPct: 15, weeklyUsed: 70 }],
+        ['glm6-冯磊', { aheadPct: -5, weeklyUsed: 30 }],
+        ['glm9-张军2', { aheadPct: 3, weeklyUsed: 60 }]
+    ]);
+    // 甲乙的主位都超水位,唯一的空余备选都是 glm6:只有先到的甲切入,乙保持原位。
+    const bindings = {
+        '192.168.0.11': ['glm4-徐松健', 'glm6-冯磊', 'glm9-张军2'],
+        '192.168.0.12': ['glm9-张军2', 'glm6-冯磊', 'glm4-徐松健']
+    };
+    const result = affinity.computeSwitches({ bindings, waterlines,
+        switches: {}, pins: {}, pacedNames: new Set(), marginPP: 10, now: NOW });
+    assert.deepEqual(result.changes, [{ ip: '192.168.0.11', from: 'glm4-徐松健', to: 'glm6-冯磊' }],
+        'glm6 当天只接收一次切入,乙不再涌向同一账号');
+});
+
+test('nearly exhausted accounts do not count as spare switch targets', () => {
+    const waterlines = new Map([
+        ['glm4-徐松健', { aheadPct: 15, weeklyUsed: 70 }],
+        ['glm6-冯磊', { aheadPct: -9, weeklyUsed: 88 }]
+    ]);
+    const result = affinity.computeSwitches({ bindings: { '192.168.0.11': ['glm4-徐松健', 'glm6-冯磊'] },
+        waterlines, switches: {}, pins: {}, pacedNames: new Set(), marginPP: 10, now: NOW });
+    assert.equal(result.changes.length, 0, 'glm6 虽未超前但周用量 88%,余量是虚的,不作为切换目标');
+});
+
 test('recompute applies waterline switches from scheduler rows and locks them for the day', async () => {
     fs.writeFileSync(process.env.ACCOUNTS_FILE, JSON.stringify({ accounts: accounts() }));
     snapshotPayload = { ips: snapshot().ips };
@@ -193,10 +232,13 @@ test('recompute applies waterline switches from scheduler rows and locks them fo
 });
 
 test('standalone switch check reorders bindings and pushes without a full rebalance', async () => {
-    // 上一用例留下的状态:甲、乙当日都已切换锁定。先解除甲的锁定(模拟未切换),
-    // 再把 glm6 推超水位:switchCheck 应只动甲,顺延到有余量的 glm9,乙保持锁定。
+    // 上一用例留下的状态:甲、乙当日都已切换锁定。把甲放回 glm6 并解除其锁定
+    // (模拟未切换),再把 glm6 推超水位:switchCheck 应只动甲,顺延到有余量的
+    // glm9;乙保持锁定,glm6 因「当日已切入」不再收人。
     const seeded = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     delete seeded.switches['192.168.0.11'];
+    seeded.current.bindings['192.168.0.11'] = ['glm6-冯磊', 'glm4-徐松健', 'glm9-张军2'];
+    seeded.current.details.find(d => d.ip === '192.168.0.11').account = 'glm6-冯磊';
     fs.writeFileSync(stateFile, JSON.stringify(seeded));
     const resetAt = Date.now() + 72 * HOUR;
     fs.writeFileSync(process.env.SCHEDULER_STATE_FILE, JSON.stringify({ plan: { rows: [

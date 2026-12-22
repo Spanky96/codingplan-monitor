@@ -175,7 +175,16 @@ function headroomOrder(a, b) {
     return au - bu || (a.name < b.name ? -1 : 1);
 }
 
-function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), previousBindings, pacedNames, waterlines, keepLists }) {
+// 已烧过快的账号(周用量超前超过切换阈值)主位排序靠边:它本周的余量是虚的。
+function anchorOrder(marginPP) {
+    return function(a, b) {
+        var over = (Number.isFinite(a.aheadPct) && a.aheadPct > marginPP ? 1 : 0)
+            - (Number.isFinite(b.aheadPct) && b.aheadPct > marginPP ? 1 : 0);
+        return over || headroomOrder(a, b);
+    };
+}
+
+function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), previousBindings, pacedNames, waterlines, keepLists, marginPP }) {
     var allVisitors = (snapshot.ips || []).map(function(entry) { return visitorOf(entry, now); });
     var byIp = new Map(allVisitors.filter(function(v) { return v.manualEligible; }).map(function(v) { return [v.ip, v]; }));
     var targets = targetAccounts(accounts, now, pacedNames);
@@ -187,6 +196,7 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
         t.hasHigh = false;
         var wl = waterlines && waterlines.get(t.name);
         t.weeklyUsed = wl && Number.isFinite(wl.weeklyUsed) ? wl.weeklyUsed : Infinity;
+        t.aheadPct = wl && Number.isFinite(wl.aheadPct) ? wl.aheadPct : NaN;
         byName.set(t.name, t);
     });
     var assigned = Object.create(null);
@@ -232,7 +242,7 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
 
     // 先排主用户(干净档优先,同档内周余量大的先承接),再全局按组内负载均衡分配
     // 其余访客——不再干净档优先填满,避免大用量 low 全部涌向仅有的干净账号。
-    function fill(role, tiers) {
+    function fill(role, tiers, order) {
         var high = role === 'high';
         var pool = visitors.filter(function(v) { return !assigned[v.ip] && v.highUsage === high; });
         function openFor(t) {
@@ -256,12 +266,12 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
             if (!open.length) break;
             // 主位:档位优先(干净号接最重),档内周余量大的先承接;低位:组内负载最轻。
             open.sort(high
-                ? function(a, b) { return tierRank[a.tier] - tierRank[b.tier] || headroomOrder(a, b); }
+                ? function(a, b) { return tierRank[a.tier] - tierRank[b.tier] || order(a, b); }
                 : function(a, b) { return a.load - b.load || headroomOrder(a, b); });
             assign(v, open[0], role);
         }
     }
-    fill('high', ['clean', 'watch', 'calm']);
+    fill('high', ['clean', 'watch', 'calm'], anchorOrder(Number.isFinite(marginPP) ? marginPP : switchMarginPP));
     fill('low', ['clean', 'watch', 'calm']);
 
     // 备选列表:首选之外的候选按「档位→周余量→负载」排序。备选不占编组名额,
@@ -380,12 +390,19 @@ async function collectWaterlines(accounts) {
 
 // 纯函数:主账号周用量超出水位阈值且某备选确有余量时,把备选提到首位。
 // 当日已切换的访客锁定;pinned 访客不自动切;数据未知的账号不参与判定。
+// 防聚集:同一账号每天只接收一次切入,避免所有超水位访客涌向同一个「空余」备选
+// (2026-12-22 glm12/13 超水位后四大用量全切到 sunso 的教训)。「空余」= 周用量
+// 未超前(aheadPct ≤ 0)且余量未耗尽(weeklyUsed < 85,快烧完的号余量是虚的)。
 function computeSwitches({ bindings, waterlines, switches = {}, pins = {}, pacedNames, marginPP, now }) {
     var paced = pacedNames || new Set();
     var day = new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
     var next = Object.assign({}, switches);
     var out = {};
     var changes = [];
+    var switchIns = new Set();
+    Object.keys(next).forEach(function(ip) {
+        if (next[ip] && next[ip].day === day && next[ip].to) switchIns.add(next[ip].to);
+    });
     Object.keys(bindings).forEach(function(ip) {
         var list = bindings[ip];
         out[ip] = list;
@@ -397,11 +414,13 @@ function computeSwitches({ bindings, waterlines, switches = {}, pins = {}, paced
         if (!wl || !(wl.aheadPct > marginPP)) return;
         for (var i = 1; i < list.length; i++) {
             var candidate = list[i];
-            if (paced.has(candidate)) continue;
+            if (paced.has(candidate) || switchIns.has(candidate)) continue;
             var cwl = waterlines.get(candidate);
             if (!cwl || cwl.aheadPct > 0) continue;
+            if (cwl.weeklyUsed != null && cwl.weeklyUsed >= 85) continue;
             out[ip] = [candidate].concat(list.filter(function(x) { return x !== candidate; }));
             next[ip] = { day: day, from: list[0], to: candidate, at: now };
+            switchIns.add(candidate);
             changes.push({ ip: ip, from: list[0], to: candidate });
             break;
         }
@@ -526,7 +545,7 @@ async function runAssignment(force, edit) {
     var waterlines = await collectWaterlines(accounts);
     // 启动、周期刷新和拖动都尽量保留原组。只有管理员点“重新分配”才全面重排。
     var plan = computeAssignment({ snapshot, accounts, pins, now, previousBindings: edit || !force ? previous : undefined,
-        pacedNames: paced, waterlines: waterlines, keepLists: keepLists });
+        pacedNames: paced, waterlines: waterlines, keepLists: keepLists, marginPP: switchMarginPP });
     if (edit && edit.account) checkPin(edit, plan, targetAccounts(accounts, now, paced));
     // 重排后立即按水位校验一次:刚烧过快的首选当场顺延,不用等下一次巡检。
     var switched = computeSwitches({ bindings: plan.bindings, waterlines,

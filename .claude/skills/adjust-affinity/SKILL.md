@@ -11,7 +11,7 @@ description: 查看或调整智谱账号的「访客 IP → 首选账号」亲�
 
 - 分配大脑:`src/api/affinity.js`(computeAssignment 纯函数 + recompute 编排);自动重排默认每 24h(`AFFINITY_REBALANCE_HOURS`,0 关闭)。
 - **主位铺开(2026-12-22)**:高用量主用户名额覆盖全部开放账号(配速/冻结除外),干净账号优先承接最重的、同档内周余量大(`weeklyUsed` 低)的优先;低用量访客全局按组内负载最轻凑组——不再「干净档优先填满」,否则绝大多数账号冷静时,前几名大用量会全部堆进仅有的干净账号(12-22 glm12/13 事件)。
-- **多级候选与水位切换(2026-12-22)**:每访客 `bindings[ip] = [首选, …备选]`(`AFFINITY_FALLBACKS`,默认 2);巡检(默认 60 分钟,`AFFINITY_SWITCH_CHECK_MINUTES`)发现首选周用量超出理论水位 `AFFINITY_SWITCH_MARGIN_PP`(默认 10pp,与调度配速同单位)且某备选有余量(aheadPct ≤ 0)时,把备选提到首位并推送;**当日已切换的访客锁定到次日**(重排也保留,`state.switches`);pinned 访客不自动切;水位未知的账号不参与判定。水位数据:调度计划行优先,计划外账号(如 glm12/13)走用量缓存现算。手动触发:`POST /api/affinity/switch-check`。
+- **多级候选与水位切换(2026-12-22)**:每访客 `bindings[ip] = [首选, …备选]`(`AFFINITY_FALLBACKS`,默认 2);巡检(默认 60 分钟,`AFFINITY_SWITCH_CHECK_MINUTES`)发现首选周用量超出理论水位 `AFFINITY_SWITCH_MARGIN_PP`(默认 10pp,与调度配速同单位)且某备选「确有空余」时,把备选提到首位并推送。**空余 = aheadPct ≤ 0 且 weeklyUsed < 85**(快烧完的号余量是虚的);**同一账号每天只接收一次切入**(防聚集:12-22 glm12/13 超水位后四大用量曾全部涌向唯一空余的 sunso);主位放置同样避开超水位账号。**当日已切换的访客锁定到次日**(重排也保留,`state.switches`);pinned 访客不自动切;水位未知的账号不参与判定。水位数据:调度计划行优先,计划外账号(如 glm12/13)走用量缓存现算。手动触发:`POST /api/affinity/switch-check`。
 - **周额度配速联动(2026-12-21)**:调度器因周额度超前把并发压到承接槽位的账号(plan 行 `quotaPaced: true`)不再接收自动绑定也不进备选;管理员 pin 仍可用但需确认风险。若发现某账号「在 targets 里带 quotaPaced 却仍被绑定」,先查 `scheduler-state.json` 的 plan.rows 再看是否 pin。
 - 状态:`data/affinity-state.json`(线上在服务器 `/home/lwroot0/codingplan-monitor/data/affinity-state.json`)——`current`(当前分配+每个绑定的 reason/fallbacks)、`history`(最近 50 次变更)、`pins`(管理员固定)、`switches`(当日切换记录)。
 - 中转站执行:网关选号 Layer 1.4 按请求 IP 查 settings 表 `user_account_affinity`(JSON `{IP: [账号名前缀]}` 有序列表,硬条件不过才顺延),由监控端经 `POST /api/smart-scheduling/affinity`(X-Scheduler-Token)推送。
