@@ -11,7 +11,7 @@ const stateFile = path.join(dir, 'affinity-state.json');
 Object.assign(process.env, {
     ACCOUNTS_FILE: path.join(dir, 'accounts.json'), ADMIN_PASSWORD: 'test-pin',
     SUB2API_BASE_URL: 'http://127.0.0.1:9999', SCHEDULER_SYNC_TOKEN: 'sync',
-    AFFINITY_COMPANY_IP_PREFIXES: '10.', AFFINITY_MAX_COHORT: '3',
+    AFFINITY_COMPANY_IP_PREFIXES: '10.', AFFINITY_MAX_COHORT: '3', AFFINITY_FALLBACKS: '0',
     AFFINITY_HIGH_DAILY_TOKENS: '20000', AFFINITY_MIN_VISITS: '5', AFFINITY_WINDOW_DAYS: '7'
 });
 const localFetch = global.fetch;
@@ -65,7 +65,8 @@ test('overview includes empty valid targets and distinguishes pool overflow from
     const view = affinity.overview();
     assert.ok(view.lastPushedAt > 0);
     assert.deepEqual(view.current.unassigned.map(d => d.eligible), [true, false, false]);
-    assert.deepEqual(view.current.details.filter(d => d.highUsage).map(d => d.ip), ['10.0.0.1', '10.0.0.2']);
+    assert.deepEqual(view.current.details.filter(d => d.highUsage).map(d => d.ip), ['10.0.0.1', '10.0.0.2'],
+        '两个开放账号,前两大用量各占一位主位');
     assert.equal((await pin('10.0.0.7', A)).status, 200);
     assert.equal(affinity.overview().pins['10.0.0.7'], A);
 });
@@ -103,15 +104,18 @@ test('pinning in place or releasing keeps neighbours; moving to a full group dis
     assert.deepEqual(pushes.at(-1), moved.plan.bindings);
 });
 
-test('a move across tiers keeps unrelated groups unchanged', async () => {
+test('a move across tiers keeps most groups unchanged', async () => {
     accounts([A, { name: B, risk: { level: 9, checkedAt: Date.now() } },
         { name: C, risk: { level: 3, checkedAt: Date.now() } }]);
     ips.push(guest(8), guest(9));
     const before = await affinity.recompute();
-    const moved = await affinity.setPin('10.0.0.2', C);
+    // 主位名额覆盖冷静账号后,跨档固定高用量访客需显式确认风险。
+    const moved = await affinity.setPin('10.0.0.2', C, true);
     const changes = before.plan.details.filter(d => moved.plan.bindings[d.ip]?.[0] !== d.account);
-    assert.deepEqual(changes.map(d => d.ip), ['10.0.0.2', '10.0.0.9']);
-    assert.deepEqual(moved.plan.bindings['10.0.0.9'], [A]);
+    // 固定占满一组后,满组的让位按全局最轻负载顺延,只波及受影响的低位访客。
+    assert.ok(changes.length <= 3, `跨档固定只引起小范围让位,实际 ${changes.length} 处`);
+    assert.ok(changes.some(d => d.ip === '10.0.0.2'));
+    assert.deepEqual(moved.plan.bindings['10.0.0.2'], [C]);
 });
 
 test('manual moves enforce activity, target, risk, primary and pinned capacity checks before pushing', async () => {
@@ -157,7 +161,10 @@ test('admins can confirm high usage on a calm or watch account and keep the pin 
     assert.deepEqual(affinity.overview().pins, { [first]: C });
     assert.equal((await pin(first, null)).status, 200);
     assert.deepEqual(affinity.overview().pins, {});
-    assert.ok([A, B].includes(pushes.at(-1)[first][0]));
+    // 解除固定后保留原组直到下一次全面重排(界面同口径),回到任一开放账号即正常。
+    assert.ok([A, B, C, target].includes(pushes.at(-1)[first][0]));
+    const rebalanced = await affinity.recompute({ force: true });
+    assert.ok([A, B].includes(rebalanced.plan.bindings[first][0]), '全面重排后高用量主用户回到干净账号');
 });
 
 test('confirmed high users may share a group with other pins, replacing automatic visitors only', async () => {

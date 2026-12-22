@@ -138,6 +138,13 @@
 .af-priority:disabled { opacity: .5; }
 .af-priority:hover:enabled, .af-priority[aria-pressed="true"] { background: var(--af-tint); color: var(--af-accent); }
 .af-group:has(.af-priority[aria-pressed="true"]) { border-color: var(--af-accent); }
+.af-group-usage {
+  display: flex; gap: 5px; align-items: baseline; font-size: 11px; color: var(--af-muted);
+  padding: 6px 12px; border-bottom: 1px solid var(--line);
+}
+.af-group-usage b { font-size: 12px; font-weight: 650; color: var(--fg); font-variant-numeric: tabular-nums; }
+.af-switch { color: var(--af-accent); display: inline-flex; align-items: center; }
+.af-switch svg { width: 12px; height: 12px; }
 @container (max-width: 342px) {
   .af-capacity i { display: none; }
   .af-group-title { padding-inline: 10px; gap: 5px; }

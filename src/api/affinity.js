@@ -14,7 +14,8 @@ var { isDeepStrictEqual } = require('util');
 var config = require('../config');
 var { httpGetJSON } = require('../lib/http');
 var { readAccounts } = require('./accounts');
-var { riskTier } = require('../scheduler/adaptation');
+var { riskTier, weeklyPace } = require('../scheduler/adaptation');
+var { windowsOf } = require('../scheduler/planner');
 var { read: readSchedulerState } = require('../scheduler/store');
 
 var stateFile = path.join(path.dirname(config.accountsFile), 'affinity-state.json');
@@ -28,6 +29,12 @@ var windowDays = Math.max(1, intEnv('AFFINITY_WINDOW_DAYS', 7));
 var highDailyTokens = intEnv('AFFINITY_HIGH_DAILY_TOKENS', 20000);
 var maxCohort = intEnv('AFFINITY_MAX_COHORT', 5);
 var minVisits = intEnv('AFFINITY_MIN_VISITS', 5);
+// 每个访客的首选账号之后附带的备选数量(中转站按列表顺序尝试,上限 8 含首选)
+var fallbackCount = Math.min(7, intEnv('AFFINITY_FALLBACKS', 2));
+// 水位切换:主账号周用量超出理论水位多少个百分点视为「烧过快」,默认 10pp
+var switchMarginPP = intEnv('AFFINITY_SWITCH_MARGIN_PP', 10);
+// 水位巡检周期(分钟,0 关闭)。切换后当日锁定,次日恢复算法顺序。
+var switchCheckMinutes = intEnv('AFFINITY_SWITCH_CHECK_MINUTES', 60);
 var rebalanceHoursRaw = process.env.AFFINITY_REBALANCE_HOURS;
 var rebalanceHours = rebalanceHoursRaw != null && String(rebalanceHoursRaw).trim() !== ''
     ? (parseInt(rebalanceHoursRaw, 10) || 0) : 24;
@@ -39,6 +46,8 @@ var companyPrefixes = (process.env.AFFINITY_COMPANY_IP_PREFIXES || '')
 
 var status = { lastRunAt: 0, nextRunAt: 0, lastError: '' };
 var pending = Promise.resolve();
+var switchStatus = { lastRunAt: 0, nextRunAt: 0, lastError: '' };
+var pendingSwitch = Promise.resolve();
 // 无变化也定期重推一次(默认 12 小时):中转站配置被清/重置时,跳过推送的优化
 // 不能让亲和路由静默失效——幂等重写无副作用。
 var RESYNC_HOURS = 12;
@@ -147,10 +156,11 @@ function quotaPacedNames() {
     }
 }
 
-// 日均阈值只是地板。固定后仍按干净账号数取前 N 名，避免普通访客一固定就抢占主位。
-// 周额度配速中的干净账号不出主位:它的承接能力被调度压到了一个槽位。
+// 日均阈值只是地板。主用户名额覆盖全部开放账号(配速/冻结除外):每个账号各带
+// 一位主用户,而不是只有干净账号才能承接——绝大多数账号冷静时,「干净优先」会把
+// 前几名大用量全部堆进仅有的干净账号,复刻被风控的多人使用形态。
 function markHighUsage(visitors, targets) {
-    var slots = targets.filter(function(t) { return t.tier === 'clean' && !t.quotaPaced; }).length;
+    var slots = targets.filter(function(t) { return !t.quotaPaced; }).length;
     visitors.sort(function(a, b) {
         return b.dailyTokens - a.dailyTokens || a.ip.localeCompare(b.ip);
     }).forEach(function(v, i) {
@@ -158,15 +168,25 @@ function markHighUsage(visitors, targets) {
     });
 }
 
-function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), previousBindings, pacedNames }) {
+// 周用量画像:余量多的账号优先承接(weeklyUsed 升序,未知排在最后)。
+function headroomOrder(a, b) {
+    var au = Number.isFinite(a.weeklyUsed) ? a.weeklyUsed : Infinity;
+    var bu = Number.isFinite(b.weeklyUsed) ? b.weeklyUsed : Infinity;
+    return au - bu || (a.name < b.name ? -1 : 1);
+}
+
+function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), previousBindings, pacedNames, waterlines, keepLists }) {
     var allVisitors = (snapshot.ips || []).map(function(entry) { return visitorOf(entry, now); });
     var byIp = new Map(allVisitors.filter(function(v) { return v.manualEligible; }).map(function(v) { return [v.ip, v]; }));
     var targets = targetAccounts(accounts, now, pacedNames);
     var byName = new Map();
+    var tierRank = { clean: 0, watch: 1, calm: 2 };
     targets.forEach(function(t) {
         t.load = 0;
         t.count = 0;
         t.hasHigh = false;
+        var wl = waterlines && waterlines.get(t.name);
+        t.weeklyUsed = wl && Number.isFinite(wl.weeklyUsed) ? wl.weeklyUsed : Infinity;
         byName.set(t.name, t);
     });
     var assigned = Object.create(null);
@@ -192,53 +212,69 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
     // 已确认的手动固定可保留低活跃访客。解除固定或固定失效后恢复自动门槛。
     var visitors = allVisitors.filter(function(v) { return !v.ineligible || assigned[v.ip]; });
     markHighUsage(visitors, targets);
+
+    // 当日已发生水位切换的访客保留切换后的首选(次日才回到算法顺序),指向已
+    // 冻结/移除账号的保留自然失效。
+    var droppedKeeps = [];
+    Object.keys(keepLists || {}).forEach(function(ip) {
+        if (assigned[ip]) return;
+        var list = keepLists[ip];
+        var target = Array.isArray(list) && byName.get(list[0]);
+        var visitor = byIp.get(ip);
+        if (!target || !visitor) { droppedKeeps.push({ ip: ip }); return; }
+        assign(visitor, target, visitor.highUsage ? 'high' : 'low');
+    });
     for (var visitor of visitors) {
-        if (visitor.highUsage && assigned[visitor.ip]) byName.get(assigned[visitor.ip].account).hasHigh = true;
+        if (visitor.highUsage && assigned[visitor.ip] && assigned[visitor.ip].role !== 'low') {
+            byName.get(assigned[visitor.ip].account).hasHigh = true;
+        }
     }
 
-    // 正常重排先排主用户，再按档位和组内总负载分配其余访客。
+    // 先排主用户(干净档优先,同档内周余量大的先承接),再全局按组内负载均衡分配
+    // 其余访客——不再干净档优先填满,避免大用量 low 全部涌向仅有的干净账号。
     function fill(role, tiers) {
         var high = role === 'high';
         var pool = visitors.filter(function(v) { return !assigned[v.ip] && v.highUsage === high; });
-        function slots(t) {
-            if (t.quotaPaced) return 0;
-            if (t.count >= maxCohort) return 0;
-            return high ? (t.hasHigh ? 0 : 1) : maxCohort - t.count;
+        function openFor(t) {
+            if (t.quotaPaced) return false;
+            if (t.count >= maxCohort) return false;
+            return high ? !t.hasHigh : true;
         }
+        function allowed(t) { return !high || tiers.includes(t.tier); }
 
-        // 手动修改和后台刷新保留已有分配。先按档位预留原组名额，再分配空位，
-        // 避免跨档移动时逐档挤走无关访客。满组由日均较低的自动访客让位。
+        // 手动修改和后台刷新保留已有分配(仍满足开放条件),再分配空位。
         if (previousBindings) {
-            var remaining = pool.length;
-            tiers.forEach(function(tier) {
-                var capacity = targets.reduce(function(sum, t) {
-                    return sum + (t.tier === tier ? slots(t) : 0);
-                }, 0);
-                var keep = Math.min(remaining, capacity);
-                remaining -= keep;
-                for (var v of pool) {
-                    if (!keep) break;
-                    var previous = previousBindings[v.ip];
-                    var target = previous && byName.get(previous[0]);
-                    if (target && target.tier === tier && slots(target)) {
-                        assign(v, target, role);
-                        keep--;
-                    }
-                }
-            });
-        }
-        tiers.forEach(function(tier) {
             for (var v of pool) {
-                if (assigned[v.ip]) continue;
-                var open = targets.filter(function(t) { return t.tier === tier && slots(t); });
-                if (!open.length) break;
-                if (!high) open.sort(function(a, b) { return a.load - b.load; });
-                assign(v, open[0], role);
+                var previous = previousBindings[v.ip];
+                var target = previous && byName.get(previous[0]);
+                if (target && openFor(target) && allowed(target)) assign(v, target, role);
             }
-        });
+        }
+        for (var v of pool) {
+            if (assigned[v.ip]) continue;
+            var open = targets.filter(function(t) { return openFor(t) && allowed(t); });
+            if (!open.length) break;
+            // 主位:档位优先(干净号接最重),档内周余量大的先承接;低位:组内负载最轻。
+            open.sort(high
+                ? function(a, b) { return tierRank[a.tier] - tierRank[b.tier] || headroomOrder(a, b); }
+                : function(a, b) { return a.load - b.load || headroomOrder(a, b); });
+            assign(v, open[0], role);
+        }
     }
-    fill('high', ['clean']);
+    fill('high', ['clean', 'watch', 'calm']);
     fill('low', ['clean', 'watch', 'calm']);
+
+    // 备选列表:首选之外的候选按「档位→周余量→负载」排序。备选不占编组名额,
+    // 只决定首选硬性不可用(额度耗尽/停调)或水位切换时的顺延顺序。
+    function fallbackNames(primary, v) {
+        var candidates = targets.filter(function(t) {
+            return t.name !== primary.name && !t.quotaPaced;
+        });
+        candidates.sort(function(a, b) {
+            return tierRank[a.tier] - tierRank[b.tier] || headroomOrder(a, b) || a.load - b.load;
+        });
+        return candidates.slice(0, fallbackCount).map(function(t) { return t.name; });
+    }
 
     var bindings = {}, details = [], unassigned = [];
     allVisitors.forEach(function(v) {
@@ -249,11 +285,12 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
                 reason: v.ineligible || (v.highUsage ? '高用量主位已满，走共享池' : '编组已满，走共享池') });
             return;
         }
-        bindings[v.ip] = [a.account];
+        var fallbacks = fallbackNames(byName.get(a.account), v);
+        bindings[v.ip] = [a.account].concat(fallbacks);
         details.push({
             ip: v.ip, account: a.account, role: a.role, highUsage: v.highUsage,
             eligible: !v.ineligible, manualEligible: v.manualEligible,
-            label: v.label, primaryUser: v.primaryUser,
+            label: v.label, primaryUser: v.primaryUser, fallbacks: fallbacks,
             dailyTokens: v.dailyTokens, todayTokens: v.todayTokens, requests: v.requests,
             reason: a.role === 'pinned' ? '管理员固定'
                 : a.role === 'high' ? '高用量主用户 · 日均 ' + fmtTokens(v.dailyTokens)
@@ -265,7 +302,7 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
     return {
         assignedAt: new Date(now).toISOString(),
         windowDays: windowDays, companyPrefixes: companyPrefixes,
-        highDailyTokens: highDailyTokens, maxCohort: maxCohort, minVisits: minVisits,
+        highDailyTokens: highDailyTokens, maxCohort: maxCohort, minVisits: minVisits, fallbacks: fallbackCount,
         bindings: bindings, details: details,
         unassigned: unassigned,
         droppedPins: droppedPins,
@@ -301,6 +338,138 @@ async function pushAssignment(bindings) {
         throw new Error('中转站亲和推送失败: HTTP ' + res.status + ' ' + ((envelope && envelope.message) || ''));
     }
     return envelope.data || {};
+}
+
+// ============ 水位画像与切换 ============
+
+// 各账号的周用量水位:优先取调度计划行(weeklyPace 或 weeklyUsed/resetAt 现算),
+// 计划外的账号(如纯亲和账号)读用量缓存现算,拉不到就缺省(不参与切换判定)。
+async function collectWaterlines(accounts) {
+    var map = new Map();
+    var rows = [];
+    try { rows = (readSchedulerState().plan || {}).rows || []; } catch (_) { /* 计划缺失时退回缓存 */ }
+    var rowByName = new Map(rows.map(function(r) { return [r && r.name, r]; }));
+    var now = Date.now();
+    await Promise.all(accounts.map(async function(account, index) {
+        var name = account && typeof account.name === 'string' ? account.name.trim() : '';
+        if (!name || (account.platform || 'glm') !== 'glm' || account.teamEdition) return;
+        var row = rowByName.get(name);
+        var pace = row && row.weeklyPace;
+        if (!(pace && Number.isFinite(pace.aheadPct)) && row && Number.isFinite(row.weeklyUsed) && Number.isFinite(row.weeklyResetAt)) {
+            pace = weeklyPace({ used: row.weeklyUsed, resetAt: row.weeklyResetAt }, now);
+        }
+        if (pace && Number.isFinite(pace.aheadPct)) {
+            map.set(name, { aheadPct: pace.aheadPct, weeklyUsed: Number.isFinite(row.weeklyUsed) ? row.weeklyUsed : null });
+            return;
+        }
+        try {
+            var cache = require('./cache');
+            var usage = await Promise.race([
+                cache.ensureUsageFetch(account, index),
+                new Promise(function(_, reject) { setTimeout(function() { reject(new Error('usage fetch timeout')); }, 12000); })
+            ]);
+            var week = windowsOf(usage).find(function(w) { return w.type === 'week'; });
+            var own = week && weeklyPace({ used: week.used, resetAt: week.resetAt }, now);
+            if (own && Number.isFinite(own.aheadPct)) {
+                map.set(name, { aheadPct: own.aheadPct, weeklyUsed: Number.isFinite(week.used) ? week.used : null });
+            }
+        } catch (_) { /* 拉不到用量时保持未知,不做切换判定 */ }
+    }));
+    return map;
+}
+
+// 纯函数:主账号周用量超出水位阈值且某备选确有余量时,把备选提到首位。
+// 当日已切换的访客锁定;pinned 访客不自动切;数据未知的账号不参与判定。
+function computeSwitches({ bindings, waterlines, switches = {}, pins = {}, pacedNames, marginPP, now }) {
+    var paced = pacedNames || new Set();
+    var day = new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    var next = Object.assign({}, switches);
+    var out = {};
+    var changes = [];
+    Object.keys(bindings).forEach(function(ip) {
+        var list = bindings[ip];
+        out[ip] = list;
+        if (!Array.isArray(list) || list.length < 2) return;
+        if (pins[ip]) return;
+        var prior = switches[ip];
+        if (prior && prior.day === day) return;
+        var wl = waterlines.get(list[0]);
+        if (!wl || !(wl.aheadPct > marginPP)) return;
+        for (var i = 1; i < list.length; i++) {
+            var candidate = list[i];
+            if (paced.has(candidate)) continue;
+            var cwl = waterlines.get(candidate);
+            if (!cwl || cwl.aheadPct > 0) continue;
+            out[ip] = [candidate].concat(list.filter(function(x) { return x !== candidate; }));
+            next[ip] = { day: day, from: list[0], to: candidate, at: now };
+            changes.push({ ip: ip, from: list[0], to: candidate });
+            break;
+        }
+    });
+    Object.keys(next).forEach(function(ip) {
+        if (!(next[ip] && next[ip].at > now - 2 * 86400000)) delete next[ip];
+    });
+    return { bindings: out, switches: next, changes: changes };
+}
+
+// 把切换结果合并回当前方案(明细、历史、状态),并按需推送。
+async function commitSwitches(state, result, now) {
+    var current = state.current;
+    var moved = new Map(result.changes.map(function(c) { return [c.ip, c.to]; }));
+    (current.details || []).forEach(function(d) {
+        if (moved.has(d.ip)) {
+            d.account = moved.get(d.ip);
+            d.switchedToday = true;
+            var fallbacks = (d.fallbacks || []).filter(function(n) { return n !== moved.get(d.ip); });
+            d.fallbacks = [result.changes.find(function(c) { return c.ip === d.ip; }).from].concat(fallbacks);
+        }
+    });
+    current.bindings = result.bindings;
+    state.switches = result.switches;
+    state.lastPushedAt = now;
+    var note = '水位切换 ' + result.changes.slice(0, 3).map(function(c) { return c.from + '→' + c.to; }).join(', ')
+        + (result.changes.length > 3 ? ' 等 ' + result.changes.length + ' 项' : '');
+    state.history = [{ at: now, summary: current.summary, changed: true, note: note }]
+        .concat(state.history || []).slice(0, 50);
+    var temp = stateFile + '.sw.tmp';
+    try {
+        fs.writeFileSync(temp, JSON.stringify(state, null, 2), { mode: 0o600 });
+        await pushAssignment(result.bindings);
+        fs.renameSync(temp, stateFile);
+    } finally {
+        fs.rmSync(temp, { force: true });
+    }
+    return note;
+}
+
+// 独立巡检:不重排编组,只按水位调整各访客的首选顺序。
+async function runSwitchCheck() {
+    var state = readState();
+    if (!state.current || !state.current.bindings) return { changed: false };
+    var accounts = readAccounts();
+    var paced = quotaPacedNames();
+    var now = Date.now();
+    var waterlines = await collectWaterlines(accounts);
+    var result = computeSwitches({ bindings: state.current.bindings, waterlines,
+        switches: state.switches || {}, pins: pinsOf(state), pacedNames: paced, marginPP: switchMarginPP, now });
+    if (!result.changes.length) {
+        switchStatus.lastRunAt = Date.now();
+        switchStatus.lastError = '';
+        return { changed: false };
+    }
+    var note = await commitSwitches(state, result, now);
+    switchStatus.lastRunAt = Date.now();
+    switchStatus.lastError = '';
+    return { changed: true, changes: result.changes, note: note };
+}
+
+function switchCheck() {
+    var result = pendingSwitch.then(function() { return runSwitchCheck(); });
+    pendingSwitch = result.catch(function(err) {
+        switchStatus.lastError = err.message;
+        switchStatus.lastRunAt = Date.now();
+    });
+    return result;
 }
 
 class PinError extends Error {
@@ -345,9 +514,41 @@ async function runAssignment(force, edit) {
     var now = Date.now();
     var paced = quotaPacedNames();
     var previous = state.current && state.current.bindings;
+    // 当日已切换的访客在重排时保留切换后的首选,次日自然回到算法顺序。
+    var day = new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    var keepLists = {};
+    var priorSwitches = state.switches || {};
+    Object.keys(priorSwitches).forEach(function(ip) {
+        if (priorSwitches[ip].day === day && previous && Array.isArray(previous[ip]) && previous[ip].length) {
+            keepLists[ip] = previous[ip];
+        }
+    });
+    var waterlines = await collectWaterlines(accounts);
     // 启动、周期刷新和拖动都尽量保留原组。只有管理员点“重新分配”才全面重排。
-    var plan = computeAssignment({ snapshot, accounts, pins, now, previousBindings: edit || !force ? previous : undefined, pacedNames: paced });
+    var plan = computeAssignment({ snapshot, accounts, pins, now, previousBindings: edit || !force ? previous : undefined,
+        pacedNames: paced, waterlines: waterlines, keepLists: keepLists });
     if (edit && edit.account) checkPin(edit, plan, targetAccounts(accounts, now, paced));
+    // 重排后立即按水位校验一次:刚烧过快的首选当场顺延,不用等下一次巡检。
+    var switched = computeSwitches({ bindings: plan.bindings, waterlines,
+        switches: priorSwitches, pins: pins, pacedNames: paced, marginPP: switchMarginPP, now });
+    if (switched.changes.length) {
+        var moved = new Map(switched.changes.map(function(c) { return [c.ip, c.to]; }));
+        plan.bindings = switched.bindings;
+        plan.details.forEach(function(d) {
+            if (moved.has(d.ip)) {
+                d.account = moved.get(d.ip);
+                d.switchedToday = true;
+                d.fallbacks = [switched.changes.find(function(c) { return c.ip === d.ip; }).from]
+                    .concat((d.fallbacks || []).filter(function(n) { return n !== moved.get(d.ip); }));
+            }
+        });
+    }
+    Object.keys(switched.switches).forEach(function(ip) {
+        if (switched.switches[ip].day === day) {
+            var d = plan.details.find(function(x) { return x.ip === ip; });
+            if (d) d.switchedToday = true;
+        }
+    });
 
     var changed = !isDeepStrictEqual(previous, plan.bindings);
     var stale = !state.lastPushedAt || now - state.lastPushedAt > RESYNC_HOURS * 3600000;
@@ -357,6 +558,7 @@ async function runAssignment(force, edit) {
     plan.droppedPins.forEach(function(p) { delete pins[p.ip]; });
     state.pins = pins;
     state.current = plan;
+    state.switches = switched.switches;
     if (push) state.lastPushedAt = now;
     if (push || plan.droppedPins.length) {
         var action = edit ? edit.ip + (edit.account ? ' 固定到 ' + edit.account : ' 解除固定')
@@ -404,6 +606,20 @@ async function setPin(ip, account, confirmRisk = false) {
 
 function start() {
     // 未配置中转站时不开定时器,避免每轮都记录一次注定失败的「上次运行失败」
+    if (config.relayEnabled && switchCheckMinutes > 0) {
+        var checkPeriod = switchCheckMinutes * 60000;
+        var firstCheck = setTimeout(function() {
+            switchStatus.nextRunAt = Date.now() + checkPeriod;
+            switchCheck().catch(function() {});
+        }, 10 * 60000);
+        if (typeof firstCheck.unref === 'function') firstCheck.unref();
+        var checkTimer = setInterval(function() {
+            switchStatus.nextRunAt = Date.now() + checkPeriod;
+            switchCheck().catch(function() {});
+        }, checkPeriod);
+        if (typeof checkTimer.unref === 'function') checkTimer.unref();
+        switchStatus.nextRunAt = Date.now() + 10 * 60000;
+    }
     if (!(rebalanceHours > 0) || !config.relayEnabled) return;
     var period = rebalanceHours * 3600000;
     var next = Date.now() + period;
@@ -440,10 +656,14 @@ function overview() {
         lastRunAt: status.lastRunAt || (state.current ? (state.current.assignedAt ? Date.parse(state.current.assignedAt) : 0) : 0),
         nextRunAt: status.nextRunAt,
         lastError: status.lastError,
+        switchCheck: { autoEnabled: switchCheckMinutes > 0, intervalMinutes: switchCheckMinutes,
+            lastRunAt: switchStatus.lastRunAt, nextRunAt: switchStatus.nextRunAt, lastError: switchStatus.lastError },
         relayConfigured: config.relayEnabled && !!config.schedulerSyncToken,
         config: { windowDays: windowDays, companyPrefixes: companyPrefixes, highDailyTokens: highDailyTokens,
-            maxCohort: maxCohort, minVisits: minVisits },
+            maxCohort: maxCohort, minVisits: minVisits, fallbacks: fallbackCount,
+            switchMarginPP: switchMarginPP, switchCheckMinutes: switchCheckMinutes },
         pins: pinsOf(state),
+        switches: state.switches || {},
         current: state.current || null,
         history: state.history || []
     };
@@ -516,4 +736,5 @@ async function liveOverview() {
     return view;
 }
 
-module.exports = { start, recompute, setPin, setTodayPriority, overview, liveOverview, computeAssignment, fetchIpUsageSnapshot, PinError };
+module.exports = { start, recompute, switchCheck, setPin, setTodayPriority, overview, liveOverview,
+    computeAssignment, computeSwitches, collectWaterlines, fetchIpUsageSnapshot, PinError };

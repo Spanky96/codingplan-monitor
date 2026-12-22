@@ -13,6 +13,7 @@ process.env.SUB2API_BASE_URL = 'http://127.0.0.1:9999';
 process.env.SCHEDULER_SYNC_TOKEN = 'sync-token';
 process.env.RELAY_SNAPSHOT_TOKEN = 'snap-token';
 process.env.AFFINITY_COMPANY_IP_PREFIXES = '192.168.';
+process.env.AFFINITY_FALLBACKS = '0';
 
 // 必须先装网络桩再 require:模块加载时解构绑定即固定
 const http = require('../src/lib/http');
@@ -59,19 +60,15 @@ const snapshot = () => ({ ips: [
     ipEntry('新访客戊', '192.168.0.15', 400 * 1000, 30, 0.02)
 ] });
 
-test('high users claim clean accounts exclusively; lows cluster beside them', () => {
+test('heavy anchors claim every open account, cleanest first; lows cluster beside them', () => {
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
     const high = plan.details.filter(d => d.role === 'high');
-    assert.equal(high.length, 2, '两个高用量用户各占一个干净账号');
+    assert.deepEqual(high.map(d => d.account), ['glm4-徐松健', 'glm6-冯磊', 'glm9-张军2'],
+        '三个开放账号各带一位主用户,干净账号优先承接最重的');
     const highAccounts = new Set(high.map(d => d.account));
     assert.ok(!highAccounts.has('glm1-仰一鸣'), '冻结账号不参与分配');
-    assert.ok(!highAccounts.has('glm9-张军2'), '冷静账号不接收高用量主用户');
     const low = plan.details.filter(d => d.role === 'low');
-    assert.ok(low.length >= 1, '低用量访客凑进已占用账号');
-    low.forEach(d => {
-        const highsOnAccount = high.filter(h => h.account === d.account).length;
-        assert.ok(highsOnAccount >= 0, '低用量与高用量同账号(凑一起)');
-    });
+    assert.ok(low.length >= 1, '低用量访客凑进负载最轻的组');
     // 每个账号编组不超过上限
     const cohort = {};
     plan.details.forEach(d => { cohort[d.account] = (cohort[d.account] || 0) + 1; });
@@ -79,11 +76,14 @@ test('high users claim clean accounts exclusively; lows cluster beside them', ()
     assert.ok(plan.bindings['192.168.0.11'][0].startsWith('glm'), '绑定值为账号名前缀');
 });
 
-test('calm accounts only receive visitors after clean cohorts are full', () => {
+test('lows prefer the globally least-loaded account instead of piling onto clean tiers', () => {
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
-    const firstLowOnCalm = plan.details.some(d => d.account === 'glm9-张军2' && d.role === 'low')
-        && plan.details.filter(d => d.account === 'glm4-徐松健' || d.account === 'glm6-冯磊').length < 5;
-    assert.ok(!firstLowOnCalm, '干净账号编组未满时,冷静账号不应承接任何访客');
+    const calmLoad = plan.details.filter(d => d.account === 'glm9-张军2')
+        .reduce((n, d) => n + d.dailyTokens, 0);
+    const lightestClean = Math.min(
+        ...plan.details.filter(d => d.account === 'glm4-徐松健' || d.account === 'glm6-冯磊')
+            .reduce((loads, d) => (loads.push(d.dailyTokens), loads), []).concat([Infinity]));
+    assert.ok(calmLoad <= lightestClean, '冷静账号若负载最轻应继续吸纳低用量,而非把干净号塞满');
 });
 
 test('non-company and barely-active visitors stay on the shared pool', () => {
@@ -113,8 +113,9 @@ test('quota-paced accounts stop taking auto bindings; high slots shrink', () => 
     assert.ok(!plan.details.some(d => d.account === 'glm4-徐松健' && d.role !== 'pinned'),
         '周额度配速中的账号不接收自动绑定');
     const high = plan.details.filter(d => d.role === 'high');
-    assert.equal(high.length, 1, '高用量主位只数未配速的干净账号');
-    assert.ok(high.every(d => d.account === 'glm6-冯磊'), '高位落在未配速的干净账号');
+    assert.equal(high.length, 2, '高用量主位只数未配速的开放账号');
+    assert.deepEqual(high.map(d => d.account), ['glm6-冯磊', 'glm9-张军2'],
+        '配速让位后,干净号先接最重,冷静号承接次重');
 });
 
 test('pins may still target quota-paced accounts without consuming a high slot', () => {
@@ -122,7 +123,8 @@ test('pins may still target quota-paced accounts without consuming a high slot',
         pins: { '192.168.0.11': 'glm4-徐松健' }, pacedNames: new Set(['glm4-徐松健']) });
     const pinned = plan.details.find(d => d.role === 'pinned');
     assert.ok(pinned && pinned.account === 'glm4-徐松健', '管理员固定到配速账号仍保留');
-    assert.equal(plan.details.filter(d => d.role === 'high').length, 0, '配速账号上的固定主用户不占高位名额');
+    assert.equal(plan.details.filter(d => d.role === 'high').length, 1,
+        '配速账号上的固定主用户不占高位名额,次重访客占一个开放主位');
 });
 
 test('recompute pushes changed bindings and skips identical ones', async () => {

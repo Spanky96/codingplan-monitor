@@ -30,6 +30,13 @@ module.exports = function(app) {
         } catch (err) { res.status(500).json({ error: err.message }); }
     });
 
+    app.post('/api/affinity/switch-check', checkAuth, async function(req, res) {
+        try {
+            var result = await affinity.switchCheck();
+            res.json({ success: true, changed: result.changed, changes: result.changes || [], note: result.note || '' });
+        } catch (err) { res.status(500).json({ error: err.message }); }
+    });
+
     app.post('/api/affinity/pin', jsonParser, checkAuth, async function(req, res) {
         try {
             var { ip, account, confirmRisk } = req.body || {};
