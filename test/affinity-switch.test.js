@@ -51,11 +51,11 @@ const snapshot = () => ({ ips: [
     ipEntry('低用量丁', '192.168.0.14', 50 * 1000)
 ] });
 
-test('heavy anchors spread across every open account, cleanest accounts take the heaviest', () => {
+test('heavy anchors spread across every open account by usage profile', () => {
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
     const high = plan.details.filter(d => d.role === 'high');
     assert.deepEqual(high.map(d => d.account), ['glm4-徐松健', 'glm6-冯磊', 'glm9-张军2'],
-        '最重的访客依次占干净→干净→冷静的主位,冷静账号也各带一位主用户');
+        '画像未知时按名称稳定排序,三个开放账号各带一位主用户');
     assert.equal(high[0].ip, '192.168.0.11');
     const frozen = plan.details.filter(d => d.account === 'glm1-仰一鸣');
     assert.equal(frozen.length, 0, '冻结账号不参与');
@@ -67,13 +67,13 @@ test('lows join the least-loaded group regardless of tier instead of piling onto
     assert.equal(ding.account, 'glm9-张军2', '低用量访客去负载最轻的组(80K),而不是凑到 2M/1.5M 的干净号');
     const cohort = {};
     plan.details.forEach(d => { cohort[d.account] = (cohort[d.account] || 0) + 1; });
-    assert.equal(cohort['glm4-徐松健'], 1, '大用量主用户独占干净号,不再叠加大用量 low');
+    assert.equal(cohort['glm4-徐松健'], 1, '大用量主用户独占自己的主位,不再叠加别的大用量');
 });
 
-test('bindings carry ordered fallbacks preferring clean tiers; paced accounts are excluded', () => {
+test('bindings carry ordered fallbacks by usage headroom; paced accounts are excluded', () => {
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
     assert.deepEqual(plan.bindings['192.168.0.11'], ['glm4-徐松健', 'glm6-冯磊', 'glm9-张军2'],
-        '主位 + 两个备选,备选先干净后冷静');
+        '主位 + 两个备选,备选按周余量画像排序');
     const paced = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW,
         pacedNames: new Set(['glm4-徐松健']) });
     assert.equal(paced.bindings['192.168.0.11'][0], 'glm6-冯磊', '配速账号让出主位');
@@ -163,8 +163,8 @@ test('anchor placement prefers accounts with more weekly headroom', () => {
         ['glm9-张军2', { aheadPct: -5, weeklyUsed: 30 }]
     ]);
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW, waterlines });
-    assert.equal(plan.bindings['192.168.0.11'][0], 'glm6-冯磊', '最重的主用户落到周余量最大的干净账号');
-    assert.equal(plan.bindings['192.168.0.12'][0], 'glm4-徐松健');
+    assert.equal(plan.bindings['192.168.0.11'][0], 'glm6-冯磊', '最重的主用户落到周余量最大的账号');
+    assert.equal(plan.bindings['192.168.0.12'][0], 'glm9-张军2', '次重落到余量第二的账号');
 });
 
 test('anchor placement demotes over-water accounts even with lower weekly usage', () => {
@@ -175,8 +175,22 @@ test('anchor placement demotes over-water accounts even with lower weekly usage'
     ]);
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW,
         waterlines, marginPP: 10 });
-    assert.equal(plan.bindings['192.168.0.11'][0], 'glm6-冯磊',
-        'glm4 周用量更低但已超水位(本周余量是虚的),主位让给未超水位的账号');
+    assert.equal(plan.bindings['192.168.0.11'][0], 'glm9-张军2',
+        'glm4 周用量更低但已超水位(本周余量是虚的),主位让给未超水位、余量最大的账号');
+});
+
+test('anchor placement ignores risk tiers and follows usage headroom only', () => {
+    // 冷静号 glm9 余量最大:最重的甲应优先落它,而不是干净但快耗尽的 glm4。
+    const waterlines = new Map([
+        ['glm4-徐松健', { aheadPct: -5, weeklyUsed: 60 }],
+        ['glm6-冯磊', { aheadPct: -5, weeklyUsed: 40 }],
+        ['glm9-张军2', { aheadPct: -10, weeklyUsed: 5 }]
+    ]);
+    const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW,
+        waterlines, marginPP: 10 });
+    assert.equal(plan.bindings['192.168.0.11'][0], 'glm9-张军2', '最重的甲落在余量最大的冷静号');
+    assert.equal(plan.bindings['192.168.0.12'][0], 'glm6-冯磊', '次重的乙落在余量第二的账号');
+    assert.equal(plan.bindings['192.168.0.13'][0], 'glm4-徐松健');
 });
 
 test('one switch-in per account per day prevents convergence onto a single spare', () => {
@@ -209,8 +223,8 @@ test('nearly exhausted accounts do not count as spare switch targets', () => {
 test('recompute applies waterline switches from scheduler rows and locks them for the day', async () => {
     fs.writeFileSync(process.env.ACCOUNTS_FILE, JSON.stringify({ accounts: accounts() }));
     snapshotPayload = { ips: snapshot().ips };
-    // 周窗口还剩 72h → 理论水位 57.1%。画像把甲放到 glm6(40%),乙放到 glm4(70%,
-    // 超前 12.9pp)→ 乙的备选 glm6 有余量,重算后立即切换。
+    // 周窗口还剩 72h → 理论水位 57.1%。画像排序 glm9(30) > glm6(40) > glm4(70,超
+    // 前 12.9pp 靠边):甲→glm9、乙→glm6、丙锚到超水位的 glm4 后立即切换。
     const resetAt = Date.now() + 72 * HOUR;
     fs.writeFileSync(process.env.SCHEDULER_STATE_FILE, JSON.stringify({ plan: { rows: [
         { name: 'glm4-徐松健', weeklyUsed: 70, weeklyResetAt: resetAt },
@@ -219,26 +233,25 @@ test('recompute applies waterline switches from scheduler rows and locks them fo
     ] } }));
     pushedBodies = [];
     const result = await affinity.recompute({ force: true });
-    assert.equal(result.plan.bindings['192.168.0.11'][0], 'glm6-冯磊', '画像:最重主用户直接落在余量大的 glm6');
-    assert.equal(result.plan.bindings['192.168.0.12'][0], 'glm6-冯磊', 'glm4 超水位,乙切换到有余量的 glm6');
-    assert.equal(result.plan.details.find(d => d.ip === '192.168.0.12').account, 'glm6-冯磊', '明细同步到新首选');
+    assert.equal(result.plan.bindings['192.168.0.11'][0], 'glm9-张军2', '画像:最重主用户落在余量最大的 glm9');
+    assert.equal(result.plan.bindings['192.168.0.12'][0], 'glm6-冯磊', '乙锚定余量第二的 glm6');
+    assert.equal(result.plan.bindings['192.168.0.13'][0], 'glm9-张军2', '丙锚到超水位的 glm4 后切到有空余的 glm9');
+    assert.equal(result.plan.details.find(d => d.ip === '192.168.0.13').account, 'glm9-张军2', '明细同步到新首选');
     const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    assert.equal(state.switches['192.168.0.12'].to, 'glm6-冯磊', '切换记录持久化');
+    assert.equal(state.switches['192.168.0.13'].to, 'glm9-张军2', '切换记录持久化');
     const body = pushedBodies.find(b => b.url.endsWith('/api/smart-scheduling/affinity'));
-    assert.deepEqual(body.body.bindings['192.168.0.12'], result.plan.bindings['192.168.0.12'], '推送的是切换后的列表');
+    assert.deepEqual(body.body.bindings['192.168.0.13'], result.plan.bindings['192.168.0.13'], '推送的是切换后的列表');
 
     const again = await affinity.recompute({ force: true });
-    assert.equal(again.plan.bindings['192.168.0.12'][0], 'glm6-冯磊', '同日重排保留切换结果');
+    assert.equal(again.plan.bindings['192.168.0.13'][0], 'glm9-张军2', '同日重排保留切换结果');
 });
 
 test('standalone switch check reorders bindings and pushes without a full rebalance', async () => {
-    // 上一用例留下的状态:甲、乙当日都已切换锁定。把甲放回 glm6 并解除其锁定
-    // (模拟未切换),再把 glm6 推超水位:switchCheck 应只动甲,顺延到有余量的
-    // glm9;乙保持锁定,glm6 因「当日已切入」不再收人。
+    // 上一用例留下的状态:丙当日已切换锁定在 glm9,甲锚定 glm6。清掉全部切换戳后
+    // 把 glm6 推超水位:switchCheck 只动甲(切到 glm9),乙锚定 glm4 超水位但 glm9
+    // 已被当日切入而不再收人,保持原位。
     const seeded = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    delete seeded.switches['192.168.0.11'];
-    seeded.current.bindings['192.168.0.11'] = ['glm6-冯磊', 'glm4-徐松健', 'glm9-张军2'];
-    seeded.current.details.find(d => d.ip === '192.168.0.11').account = 'glm6-冯磊';
+    seeded.switches = {};
     fs.writeFileSync(stateFile, JSON.stringify(seeded));
     const resetAt = Date.now() + 72 * HOUR;
     fs.writeFileSync(process.env.SCHEDULER_STATE_FILE, JSON.stringify({ plan: { rows: [
@@ -251,7 +264,6 @@ test('standalone switch check reorders bindings and pushes without a full rebala
     assert.equal(check.changed, true);
     const after = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     assert.equal(after.current.bindings['192.168.0.11'][0], 'glm9-张军2', '甲的主位 glm6 超水位,切到有余量的 glm9');
-    assert.equal(after.current.bindings['192.168.0.12'][0], 'glm6-冯磊', '当日已切换的乙不动');
     assert.equal(after.switches['192.168.0.11'].from, 'glm6-冯磊');
     assert.ok(after.history.some(h => /水位切换/.test(h.note)), '切换进历史记录');
     const body = pushedBodies.find(b => b.url.endsWith('/api/smart-scheduling/affinity'));

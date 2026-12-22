@@ -176,6 +176,9 @@ function headroomOrder(a, b) {
 }
 
 // 已烧过快的账号(周用量超前超过切换阈值)主位排序靠边:它本周的余量是虚的。
+// 排序只看用量画像(超水位靠边 → 周余量大优先),不按风控档位——档位优先会把
+// 负载挤向少数「干净」号,既浪费快耗尽账号的额度,也把干净号喂成下一个被风控的
+// (2026-12-22 用户明确:分配基于用量,不基于干净与否)。
 function anchorOrder(marginPP) {
     return function(a, b) {
         var over = (Number.isFinite(a.aheadPct) && a.aheadPct > marginPP ? 1 : 0)
@@ -189,7 +192,6 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
     var byIp = new Map(allVisitors.filter(function(v) { return v.manualEligible; }).map(function(v) { return [v.ip, v]; }));
     var targets = targetAccounts(accounts, now, pacedNames);
     var byName = new Map();
-    var tierRank = { clean: 0, watch: 1, calm: 2 };
     targets.forEach(function(t) {
         t.load = 0;
         t.count = 0;
@@ -240,8 +242,8 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
         }
     }
 
-    // 先排主用户(干净档优先,同档内周余量大的先承接),再全局按组内负载均衡分配
-    // 其余访客——不再干净档优先填满,避免大用量 low 全部涌向仅有的干净账号。
+    // 先排主用户(只按用量画像:超水位靠边、周余量大的先承接,不看风控档位),
+    // 再全局按组内负载均衡分配其余访客。
     function fill(role, tiers, order) {
         var high = role === 'high';
         var pool = visitors.filter(function(v) { return !assigned[v.ip] && v.highUsage === high; });
@@ -266,7 +268,7 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
             if (!open.length) break;
             // 主位:档位优先(干净号接最重),档内周余量大的先承接;低位:组内负载最轻。
             open.sort(high
-                ? function(a, b) { return tierRank[a.tier] - tierRank[b.tier] || order(a, b); }
+                ? order
                 : function(a, b) { return a.load - b.load || headroomOrder(a, b); });
             assign(v, open[0], role);
         }
@@ -274,15 +276,14 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
     fill('high', ['clean', 'watch', 'calm'], anchorOrder(Number.isFinite(marginPP) ? marginPP : switchMarginPP));
     fill('low', ['clean', 'watch', 'calm']);
 
-    // 备选列表:首选之外的候选按「档位→周余量→负载」排序。备选不占编组名额,
-    // 只决定首选硬性不可用(额度耗尽/停调)或水位切换时的顺延顺序。
+    // 备选列表:首选之外的候选与主位同序(超水位靠边、周余量大的优先)。
+    // 备选不占编组名额,只决定首选硬性不可用(额度耗尽/停调)或水位切换时的顺延顺序。
+    var fallbackOrder = anchorOrder(Number.isFinite(marginPP) ? marginPP : switchMarginPP);
     function fallbackNames(primary, v) {
         var candidates = targets.filter(function(t) {
             return t.name !== primary.name && !t.quotaPaced;
         });
-        candidates.sort(function(a, b) {
-            return tierRank[a.tier] - tierRank[b.tier] || headroomOrder(a, b) || a.load - b.load;
-        });
+        candidates.sort(function(a, b) { return fallbackOrder(a, b) || a.load - b.load; });
         return candidates.slice(0, fallbackCount).map(function(t) { return t.name; });
     }
 

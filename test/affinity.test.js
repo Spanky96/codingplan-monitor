@@ -60,11 +60,11 @@ const snapshot = () => ({ ips: [
     ipEntry('新访客戊', '192.168.0.15', 400 * 1000, 30, 0.02)
 ] });
 
-test('heavy anchors claim every open account, cleanest first; lows cluster beside them', () => {
+test('heavy anchors claim every open account by usage profile; lows cluster beside them', () => {
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
     const high = plan.details.filter(d => d.role === 'high');
     assert.deepEqual(high.map(d => d.account), ['glm4-徐松健', 'glm6-冯磊', 'glm9-张军2'],
-        '三个开放账号各带一位主用户,干净账号优先承接最重的');
+        '画像未知时按名称稳定排序,三个开放账号各带一位主用户');
     const highAccounts = new Set(high.map(d => d.account));
     assert.ok(!highAccounts.has('glm1-仰一鸣'), '冻结账号不参与分配');
     const low = plan.details.filter(d => d.role === 'low');
@@ -115,7 +115,7 @@ test('quota-paced accounts stop taking auto bindings; high slots shrink', () => 
     const high = plan.details.filter(d => d.role === 'high');
     assert.equal(high.length, 2, '高用量主位只数未配速的开放账号');
     assert.deepEqual(high.map(d => d.account), ['glm6-冯磊', 'glm9-张军2'],
-        '配速让位后,干净号先接最重,冷静号承接次重');
+        '配速让位后,余量画像排前的账号先接最重');
 });
 
 test('pins may still target quota-paced accounts without consuming a high slot', () => {

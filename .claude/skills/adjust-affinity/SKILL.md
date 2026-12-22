@@ -10,7 +10,7 @@ description: 查看或调整智谱账号的「访客 IP → 首选账号」亲�
 ## 背景与文件
 
 - 分配大脑:`src/api/affinity.js`(computeAssignment 纯函数 + recompute 编排);自动重排默认每 24h(`AFFINITY_REBALANCE_HOURS`,0 关闭)。
-- **主位铺开(2026-12-22)**:高用量主用户名额覆盖全部开放账号(配速/冻结除外),干净账号优先承接最重的、同档内周余量大(`weeklyUsed` 低)的优先;低用量访客全局按组内负载最轻凑组——不再「干净档优先填满」,否则绝大多数账号冷静时,前几名大用量会全部堆进仅有的干净账号(12-22 glm12/13 事件)。
+- **主位铺开与用量优先(2026-12-22,用户明确:分配基于用量,不看账号是否「干净」)**:高用量主用户名额覆盖全部开放账号(配速/冻结除外),排序只看用量画像——超水位账号靠边、周余量大(`weeklyUsed` 低)的优先,**风控档位不参与排序**;低用量访客全局按组内负载最轻凑组。档位优先会把负载挤向少数干净号:既浪费快耗尽账号的额度,也把干净号喂成下一个被风控的(12-22 glm12/13 事件)。
 - **多级候选与水位切换(2026-12-22)**:每访客 `bindings[ip] = [首选, …备选]`(`AFFINITY_FALLBACKS`,默认 2);巡检(默认 60 分钟,`AFFINITY_SWITCH_CHECK_MINUTES`)发现首选周用量超出理论水位 `AFFINITY_SWITCH_MARGIN_PP`(默认 10pp,与调度配速同单位)且某备选「确有空余」时,把备选提到首位并推送。**空余 = aheadPct ≤ 0 且 weeklyUsed < 85**(快烧完的号余量是虚的);**同一账号每天只接收一次切入**(防聚集:12-22 glm12/13 超水位后四大用量曾全部涌向唯一空余的 sunso);主位放置同样避开超水位账号。**当日已切换的访客锁定到次日**(重排也保留,`state.switches`);pinned 访客不自动切;水位未知的账号不参与判定。水位数据:调度计划行优先,计划外账号(如 glm12/13)走用量缓存现算。手动触发:`POST /api/affinity/switch-check`。
 - **周额度配速联动(2026-12-21)**:调度器因周额度超前把并发压到承接槽位的账号(plan 行 `quotaPaced: true`)不再接收自动绑定也不进备选;管理员 pin 仍可用但需确认风险。若发现某账号「在 targets 里带 quotaPaced 却仍被绑定」,先查 `scheduler-state.json` 的 plan.rows 再看是否 pin。
 - 状态:`data/affinity-state.json`(线上在服务器 `/home/lwroot0/codingplan-monitor/data/affinity-state.json`)——`current`(当前分配+每个绑定的 reason/fallbacks)、`history`(最近 50 次变更)、`pins`(管理员固定)、`switches`(当日切换记录)。
@@ -64,6 +64,6 @@ ssh lwai-dev "cd /home/lwroot0/codingplan-monitor && env http_proxy=http://yangy
 ## 红线
 
 - 涉及生产的推送/部署先向用户复述要做什么再执行。
-- 冻结(risk ≥4)账号不参与分配;冷静(level 2/3)账号**至多一位**高用量主用户(2026-12-22 起经用户确认放开「冷静不接高位」,前提=每号只带一个、干净号优先给最重的)。
+- **分配只按用量与周余量排序,不按风控档位**(2026-12-22 用户明确);冻结(risk ≥4)账号仍硬性不参与,配速(quotaPaced)账号不接新绑定。每账号至多一位高用量主用户。
 - 不要直接改中转站 settings 里的 `user_account_affinity` 手工 JSON,下次自动重排会覆盖;要持久调整用固定(pin)或改阈值/算法。
 - 水位切换只在水位数据可见时生效:计划行缺失且用量缓存拉不到的账号不参与判定(宁可不动,不可盲切)。

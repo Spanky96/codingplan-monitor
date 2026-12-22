@@ -302,7 +302,7 @@ const affinityView = (function () {
     const switchedToday = [...visitors.values()].filter(v => v.switchedToday).length;
     showDialog('分配规则与记录', `<div class="af-rules">
       <p>最近 ${cfg.windowDays} 天访问至少 ${cfg.minVisits} 次，且首次访问已满 24 小时的 IP 参与自动分配。管理员可在确认后提前固定。${cfg.companyPrefixes.length ? '限定网段 ' + text(cfg.companyPrefixes.join('、')) : '不限制网段。'}</p>
-      <p>按日均用量排名，每个开放账号各分配一位主用户(干净账号优先、周余量大的优先)，日均门槛为 ${tokens(cfg.highDailyTokens)} Tokens。每组最多 ${cfg.maxCohort} 个 IP，优先保留手动固定。</p>
+      <p>按日均用量排名，每个开放账号各分配一位主用户(按周余量画像排序、已超水位的靠边，不看风控档位)，日均门槛为 ${tokens(cfg.highDailyTokens)} Tokens。每组最多 ${cfg.maxCohort} 个 IP，优先保留手动固定。</p>
       <p>每位访客绑定首选 + ${cfg.fallbacks} 个备选。首选账号周用量超出理论水位 ${cfg.switchMarginPP} 个百分点且备选有余量时自动切换，当日锁定、次日恢复；每 ${cfg.switchCheckMinutes} 分钟巡检一次。</p>
       <p>新会话优先使用亲和账号。命中亲和时不受账号并发上限限制，仍受用户并发、额度和上游限流约束。账号不可用时，按备选顺序尝试，最后改用共享池。</p>
       <p>今日优先仅对适用的请求生效，优先于默认分组和已有会话。北京时间次日零点自动恢复默认调度，可随时取消。</p>
