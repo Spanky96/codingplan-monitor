@@ -105,6 +105,72 @@ function profiles(targets, waterlines, maxCohort, marginPP) {
     });
 }
 
+// 先保留已生效的首选。动态名额用于限制新增，短时收紧不驱逐旧成员。
+// 只有失效的绑定和主用户冲突才重选，避免按新排名从头装满每一个组。
+function retainPrimaries({ visitors, targets, assigned, previousBindings, assign }, { locked, maxMoves, maxCohort }) {
+    const groups = new Map(targets.filter(t => t.cohortLimit).map(t => [t.name, { ...t, members: [] }]));
+    const pending = [];
+    const frozen = v => assigned[v.key] || locked.has(v.key);
+    for (const v of visitors) {
+        const old = previousBindings[v.key]?.[0];
+        const g = groups.get(assigned[v.key]?.account || old);
+        if (assigned[v.key]) {
+            g?.members.push(v);
+        } else if (old && g && g.count < maxCohort) {
+            g.members.push(v);
+            g.count++;
+            g.load += v.demand;
+        } else if (!locked.has(v.key) && (!old || maxMoves > 0)) {
+            if (old) maxMoves--;
+            pending.push(v);
+        }
+    }
+    // 有多个主用户时优先留下固定、已换组或最重的一位。满组对调占两次，
+    // 两边必须都有名额。暂时无解时等下轮处理，不把冲突扩散到其他组。
+    for (const src of groups.values()) {
+        const anchors = src.members.filter(v => v.highUsage);
+        const keep = anchors.find(frozen) || anchors[0];
+        for (const v of anchors) {
+            if (!maxMoves || v === keep || frozen(v)) continue;
+            const choices = [];
+            for (const dest of groups.values()) {
+                if (dest === src || dest.members.some(x => x.highUsage) || dest.count > dest.cohortLimit) continue;
+                let swap;
+                if (dest.count === dest.cohortLimit) {
+                    if (maxMoves < 2 || src.count > src.cohortLimit) continue;
+                    swap = dest.members.findLast(x => !frozen(x));
+                    if (!swap) continue;
+                }
+                const delta = v.demand - (swap?.demand || 0);
+                choices.push({ dest, swap, delta, score: (dest.load + delta) / dest.budget });
+            }
+            const best = choices.sort((a,b) => Number(a.dest.over) - Number(b.dest.over) ||
+                Number(!!a.swap) - Number(!!b.swap) || a.score - b.score)[0];
+            if (!best) continue;
+            const { dest, swap, delta } = best;
+            src.members.splice(src.members.indexOf(v), 1);
+            if (swap) {
+                dest.members.splice(dest.members.indexOf(swap), 1);
+                src.members.push(swap);
+            } else {
+                src.count--;
+                dest.count++;
+            }
+            dest.members.push(v);
+            src.load -= delta;
+            dest.load += delta;
+            maxMoves -= swap ? 2 : 1;
+        }
+    }
+    const byName = new Map(targets.map(t => [t.name, t]));
+    for (const g of groups.values()) {
+        for (const v of g.members) {
+            if (!assigned[v.key]) assign(v, byName.get(g.name), v.highUsage ? 'high' : 'low');
+        }
+    }
+    return pending;
+}
+
 // 先处理固定及当天已换组者。其余按需求从大到小，比较接入后的相对负载。
 // 后台重排给仍合适的旧组 15% 容差；人工改绑时尽量只让冲突者挪位。
 function allocate({ visitors, targets, assigned, keepLists, previousBindings, editing, assign }) {
@@ -146,20 +212,22 @@ function allocate({ visitors, targets, assigned, keepLists, previousBindings, ed
 
 // 备选是瞬时回退，不占首选名额。按最重访客优先，为前序备选预记负载，
 // 防止所有员工首选满后再一起挤到同一个「最空闲」账号。
-function distributeFallbacks(visitors, assigned, targets, count) {
+function distributeFallbacks(visitors, assigned, targets, count, previous) {
     const pool = targets.filter(t => t.cohortLimit > 0);
     const reserved = new Map(pool.map(t => [t.name, 0]));
     for (const v of visitors) {
         const a = assigned[v.key];
         if (!a) continue;
         const score = t => (t.load * 0.25 + reserved.get(t.name) + v.demand) / t.budget;
-        a.fallbacks = pool
+        const old = previous?.[v.key];
+        const keep = old?.[0] === a.account ? old.slice(1).filter(name => reserved.has(name)) : [];
+        const ranked = pool
             .filter(t => t.name !== a.account)
             .sort((x, y) => Number(x.over) - Number(y.over) || score(x) - score(y) || x.name.localeCompare(y.name))
-            .slice(0, count)
             .map(t => t.name);
+        a.fallbacks = [...new Set([...keep, ...ranked])].slice(0, count);
         a.fallbacks.forEach((name, i) => reserved.set(name, reserved.get(name) + v.demand / (i + 1)));
     }
 }
 
-module.exports = { visitorEntries, relayBindings, profiles, rankDemand, allocate, distributeFallbacks, capacity };
+module.exports = { visitorEntries, relayBindings, profiles, rankDemand, allocate, retainPrimaries, distributeFallbacks, capacity };

@@ -14,7 +14,8 @@ var { riskTier, weeklyPace } = require('../scheduler/adaptation');
 var { windowsOf } = require('../scheduler/planner');
 var { read: readSchedulerState } = require('../scheduler/store');
 
-var { visitorEntries, relayBindings, profiles, rankDemand, allocate, distributeFallbacks, capacity } = require('./affinity-balance');
+var { visitorEntries, relayBindings, profiles, rankDemand, allocate, retainPrimaries, distributeFallbacks, capacity } = require('./affinity-balance');
+const { shanghaiDate } = require('../lib/util');
 var { eligible: isSubscription } = require('../scheduler/glm-model-policy');
 
 var stateFile = path.join(path.dirname(config.accountsFile), 'affinity-state.json');
@@ -34,6 +35,7 @@ var fallbackCount = Math.min(7, intEnv('AFFINITY_FALLBACKS', 2));
 var switchMarginPP = intEnv('AFFINITY_SWITCH_MARGIN_PP', 10);
 // 水位巡检周期(分钟,0 关闭)。切换后当日锁定,次日恢复算法顺序。
 var switchCheckMinutes = intEnv('AFFINITY_SWITCH_CHECK_MINUTES', 60);
+const maxAutoMoves = intEnv('AFFINITY_MAX_AUTO_MOVES', 3);
 var rebalanceHoursRaw = process.env.AFFINITY_REBALANCE_HOURS;
 var rebalanceHours = rebalanceHoursRaw != null && String(rebalanceHoursRaw).trim() !== ''
     ? (parseInt(rebalanceHoursRaw, 10) || 0) : 24;
@@ -178,7 +180,7 @@ function markHighUsage(visitors, targets) {
 }
 
 function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), previousBindings, pacedNames,
-    waterlines, keepLists, marginPP = switchMarginPP, editing = false }) {
+    waterlines, keepLists, marginPP = switchMarginPP, editing = false, stability }) {
     const targets = profiles(targetAccounts(accounts, now, pacedNames), waterlines, maxCohort, marginPP);
     const byName = new Map(targets.map(t => [t.name, { ...t, count: 0, load: 0, hasHigh: false }]));
     // 验证固定时同时识别员工和历史 IP。只有确实保留的 IP 固定才能合并整个出口，
@@ -223,8 +225,10 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
     markHighUsage(visitors, targets);
     for (const [key, target] of fixed) assign(byKey.get(key), target, 'pinned');
     const groups = [...byName.values()];
-    allocate({ visitors, targets: groups, assigned, keepLists, previousBindings, editing, assign });
-    distributeFallbacks(visitors, assigned, groups, fallbackCount);
+    const placement = { visitors, targets: groups, assigned, keepLists, previousBindings, editing, assign };
+    if (stability) placement.visitors = retainPrimaries(placement, stability);
+    allocate(placement);
+    distributeFallbacks(visitors, assigned, groups, fallbackCount, stability && previousBindings);
 
     const bindings = {}, details = [], unassigned = [];
     for (const v of all) {
@@ -233,7 +237,8 @@ function computeAssignment({ snapshot, accounts, pins = {}, now = Date.now(), pr
         metrics.eligible = !ineligible;
         if (!a) {
             unassigned.push({ ...metrics, highUsage: !!v.highUsage,
-                reason: ineligible || (v.highUsage ? '高用量主位已满，走共享池' : '编组已满，走共享池') });
+                reason: ineligible || (stability?.locked.has(v.key) ? '今日已换组，暂留共享池'
+                    : v.highUsage ? '高用量主位已满，走共享池' : '编组已满，走共享池') });
             continue;
         }
         bindings[v.key] = [a.account, ...a.fallbacks];
@@ -339,8 +344,8 @@ async function collectWaterlines(accounts, cachedOnly = false) {
 // 水位巡检只能提升有容量的备选，不得在满组、主用户或当天锁上开例外。
 // 两边都已有主用户时，只允许用明显更轻的主用户对调，且两组最大压力必须下降。
 function computeSwitches({ bindings, details = [], waterlines, switches = {}, pins = {}, pacedNames = new Set(),
-    marginPP = switchMarginPP, now = Date.now() }) {
-    const day = new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    marginPP = switchMarginPP, now = Date.now(), maxMoves = maxAutoMoves }) {
+    const day = shanghaiDate(now);
     const next = {}, out = { ...bindings }, changes = [], switchIns = new Set();
     for (const [key, record] of Object.entries(switches)) {
         if (record?.at > now - 2 * 86400000) next[key] = record;
@@ -369,12 +374,13 @@ function computeSwitches({ bindings, details = [], waterlines, switches = {}, pi
         group(to).members.add(key);
         group(to).load += load(key);
         out[key] = [to, ...list.filter(x => x !== to)].slice(0, list.length);
-        next[key] = { day, from, to, at: now };
+        next[key] = { day, from, to, at: now, reason: '水位切换' };
         switchIns.add(to);
         changes.push(key.startsWith('user:') ? { key, ip: byKey.get(key)?.ip, from, to } : { ip: key, from, to });
     }
 
     for (const key of keys.sort((a,b) => load(b) - load(a))) {
+        if (changes.length >= maxMoves) break;
         const [from, ...choices] = out[key];
         const wl = waterlines.get(from);
         if (locked(key) || !Number.isFinite(wl?.aheadPct) || wl.aheadPct <= marginPP) continue;
@@ -389,6 +395,7 @@ function computeSwitches({ bindings, details = [], waterlines, switches = {}, pi
             const anchors = high(key) ? [...dest.members].filter(high) : [];
             const swap = anchors[0];
             if (swap) {
+                if (changes.length + 2 > maxMoves) continue;
                 if (anchors.length > 1 || locked(swap) || switchIns.has(from) || pacedNames.has(from) ||
                     src.members.size > src.cohortLimit || load(swap) >= load(key) * 0.75 ||
                     [...src.members].some(k => k !== key && high(k))) continue;
@@ -454,7 +461,7 @@ function needsRepair(plan) {
         }
     }
     for (const g of groups.values()) {
-        if (g.count > Math.max(g.cohortLimit, g.pinned) || g.high > Math.max(1, g.pinnedHigh)) return true;
+        if (g.count > maxCohort || (!g.cohortLimit && g.count > g.pinned) || g.high > Math.max(1, g.pinnedHigh)) return true;
     }
     return false;
 }
@@ -567,21 +574,33 @@ async function runAssignment(force, edit, repair) {
     var now = Date.now();
     var paced = quotaPacedNames();
     var previous = state.current && state.current.bindings;
-    // 当日已切换的访客在重排时保留切换后的首选,次日自然回到算法顺序。
-    var day = new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    // 显式重排允许重算已经解除的手动绑定；当日水位切换仍保留原有保护。
+    var day = shanghaiDate(now);
     var keepLists = {};
     var priorSwitches = state.switches || {};
     for (const [key, record] of Object.entries(priorSwitches)) {
+        if (force && !edit && record.reason && record.reason !== '水位切换') continue;
         if (record.day === day && previous?.[key]?.[0] === record.to) keepLists[key] = previous[key];
     }
     var waterlines = repair?.waterlines || await collectWaterlines(accounts);
-    // 人工编辑仅调整冲突成员，自动刷新按负载偏差保留旧组。
+    const stability = !force && previous ? { maxMoves: maxAutoMoves, maxCohort,
+        locked: new Set(Object.keys(priorSwitches).filter(key => priorSwitches[key].day === day)) } : null;
     var plan = computeAssignment({ snapshot, accounts, pins, now, editing: !!(edit || repair), previousBindings: edit || !force ? previous : undefined,
-        pacedNames: paced, waterlines: waterlines, keepLists: keepLists, marginPP: switchMarginPP });
+        pacedNames: paced, waterlines, keepLists, marginPP: switchMarginPP, stability });
     if (edit && edit.account) checkPin(edit, plan, plan.targets);
-    // 重排后立即按水位校验一次:刚烧过快的首选当场顺延,不用等下一次巡检。
+    // 先把首选变化计入同一份锁，再做水位检查。备选变化和首次绑定不占用换组次数。
+    const reason = edit ? '手动改绑' : force ? '手动重排' : repair ? '巡检修正' : '周期重排';
+    let moved = 0;
+    for (const [key, list] of Object.entries(previous || {})) {
+        const from = list[0], to = plan.bindings[key]?.[0] || null;
+        if (!from || from === to) continue;
+        priorSwitches[key] = { day, from, to, at: now, reason };
+        moved++;
+    }
     var switched = computeSwitches({ bindings: plan.bindings, details: plan.details, waterlines,
-        switches: priorSwitches, pins: pins, pacedNames: paced, marginPP: switchMarginPP, now });
+        switches: priorSwitches, pins: pins, pacedNames: paced, marginPP: switchMarginPP, now,
+        maxMoves: edit ? 0 : Math.max(0, maxAutoMoves - moved) });
+    moved += switched.changes.length;
     applySwitches(plan, switched, now);
     const wire = relayBindings(plan);
     var changed = !isDeepStrictEqual(state.current && relayBindings(state.current), wire);
@@ -591,6 +610,7 @@ async function runAssignment(force, edit, repair) {
     // 即使跳过推送也要刷新用量及资格，失效的固定不能在账号重新出现时自动复活。
     plan.droppedPins.forEach(function(p) { delete pins[p.key]; });
     state.pins = pins;
+    state.lastRebalanceAt = edit || repair ? state.lastRebalanceAt || Date.parse(state.current?.assignedAt) || now : now;
     state.current = plan;
     state.switches = switched.switches;
     if (push) state.lastPushedAt = now;
@@ -599,7 +619,7 @@ async function runAssignment(force, edit, repair) {
             : !push ? '清理失效固定' : repair ? '巡检修正分组' : changed ? '重新分配' : '重推同步';
         state.history = state.history || [];
         state.history.unshift({ at: now, summary: plan.summary, changed: changed,
-            note: action + ' · 绑定 ' + plan.summary.bound + '/' + plan.summary.visitors
+            note: action + ' · 首选变更 ' + moved + ' 人 · 绑定 ' + plan.summary.bound + '/' + plan.summary.visitors
                 + ' · 高 ' + plan.summary.high + ' 低 ' + plan.summary.low + ' 固定 ' + plan.summary.pinned });
         state.history = state.history.slice(0, 50);
     }
@@ -614,6 +634,7 @@ async function runAssignment(force, edit, repair) {
     }
     status.lastRunAt = Date.now();
     status.lastError = '';
+    if (!edit && !repair) scheduleRebalance?.(now);
     return { changed: changed, plan: plan, pushed: push, relay: relay };
 }
 
@@ -640,36 +661,47 @@ async function setPin(key, account, confirmRisk = false) {
     return enqueue(true, { key, account, confirmRisk });
 }
 
+let scheduleRebalance;
+
 function start() {
-    // 未配置中转站时不开定时器,避免每轮都记录一次注定失败的「上次运行失败」
-    if (config.relayEnabled && switchCheckMinutes > 0) {
-        var checkPeriod = switchCheckMinutes * 60000;
-        var firstCheck = setTimeout(function() {
+    if (!config.relayEnabled) return;
+    if (switchCheckMinutes > 0 && !switchStatus.nextRunAt) {
+        const checkPeriod = switchCheckMinutes * 60000;
+        switchStatus.nextRunAt = Date.now() + checkPeriod;
+        const checkTimer = setInterval(() => {
             switchStatus.nextRunAt = Date.now() + checkPeriod;
-            switchCheck().catch(function() {});
-        }, 10 * 60000);
-        if (typeof firstCheck.unref === 'function') firstCheck.unref();
-        var checkTimer = setInterval(function() {
-            switchStatus.nextRunAt = Date.now() + checkPeriod;
-            switchCheck().catch(function() {});
+            switchCheck().catch(() => {});
         }, checkPeriod);
-        if (typeof checkTimer.unref === 'function') checkTimer.unref();
-        switchStatus.nextRunAt = Date.now() + 10 * 60000;
+        checkTimer.unref?.();
     }
-    if (!(rebalanceHours > 0) || !config.relayEnabled) return;
-    var period = rebalanceHours * 3600000;
-    var next = Date.now() + period;
-    var first = setTimeout(function() {
-        status.nextRunAt = next;
-        recompute().catch(function() {});
-    }, 45000);
-    if (typeof first.unref === 'function') first.unref();
-    var timer = setInterval(function() {
-        status.nextRunAt = Date.now() + period;
-        recompute().catch(function() {});
-    }, period);
-    if (typeof timer.unref === 'function') timer.unref();
-    status.nextRunAt = Date.now() + 45000;
+    if (!(rebalanceHours > 0) || scheduleRebalance) return;
+    const period = rebalanceHours * 3600000;
+    let timer;
+    function schedule(at) {
+        clearTimeout(timer);
+        status.nextRunAt = at;
+        const task = setTimeout(async () => {
+            // 手动重排恰好在执行时，等提交后再判断本次任务是否仍然有效。
+            await pending;
+            if (timer !== task) return;
+            if (Date.now() < at) return schedule(at);
+            // 成功由 runAssignment 提交后统一续期。失败保留原方案并重试。
+            await recompute().catch(() => schedule(Date.now() + 5 * 60000));
+        }, Math.min(at - Date.now(), 2147483647));
+        task.unref?.();
+        timer = task;
+    }
+    scheduleRebalance = last => schedule(last + period);
+
+    // 旧版只有 assignedAt。已有未到期的分组重启后直接沿用。
+    let due;
+    try {
+        const state = readState();
+        if (state.current?.bindings) due = (state.lastRebalanceAt || Date.parse(state.current.assignedAt)) + period;
+    } catch (err) {
+        status.lastError = err.message;
+    }
+    schedule(due > Date.now() ? due : Date.now() + 45000);
 }
 
 function affinityAccounts(accounts = readAccounts()) {
@@ -711,7 +743,7 @@ function overview(accounts = affinityAccounts()) {
         relayConfigured: config.relayEnabled && !!config.schedulerSyncToken,
         config: { windowDays: windowDays, companyPrefixes: companyPrefixes, highDailyTokens: highDailyTokens,
             maxCohort: maxCohort, minVisits: minVisits, fallbacks: fallbackCount,
-            switchMarginPP: switchMarginPP, switchCheckMinutes: switchCheckMinutes },
+            switchMarginPP: switchMarginPP, switchCheckMinutes: switchCheckMinutes, maxAutoMoves },
         pins: pinsOf(state),
         switches: state.switches || {},
         current: state.current || null,

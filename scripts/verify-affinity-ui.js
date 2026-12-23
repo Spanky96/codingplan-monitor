@@ -32,6 +32,15 @@ Object.assign(details.at(-1), { role: 'pinned' });
 const unassigned = ['编组已满', '非公司网段', '访问次数过少', '访客未满一天'].map((reason, i) =>
   ({ reason, eligible: i === 0, manualEligible: i >= 2, label: `访客${i + 1}`, ip: `198.51.100.${i + 1}`,
     dailyTokens: 5200, todayTokens: i === 3 ? 100 : 0, requests: 10 }));
+const day = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+const at = Date.parse(day + 'T06:08:00Z');
+const switches = {
+  'user:123': { day, at, from: targets[1].name, to: targets[0].name, reason: '自动重排' },
+  'user:124': { day, at, to: targets[0].name }, // 兼容早期记录
+  [unassigned[3].ip]: { day, at, from: targets[6].name, to: null, reason: '账号已停用' },
+  [details[4].ip]: { day: '2000-01-01', at: 946684800000, to: targets[0].name }
+};
+details[2].switchedToday = details[3].switchedToday = true;
 
 // 真实消耗按请求归属，改绑后原记录不转移。员工 #123 包含缓存及本池以外的今日量。
 const visitors = Object.fromEntries(details.concat(unassigned).map(v => [v.key || v.ip,
@@ -63,9 +72,9 @@ async function verify() {
     if (req.get('X-Auth-Password') !== 'fixture') return res.sendStatus(401);
     if (req.method === 'GET') return res.json({
       success: true, relayConfigured: true, autoEnabled: true, intervalHours: 24, targets,
-      todayPriority, todayPriorityError, todayUsage, usageUpdatedAt: Date.now(),
+      todayPriority, todayPriorityError, todayUsage, usageUpdatedAt: Date.now(), switches,
       config: { maxCohort: 5, windowDays: 7, highDailyTokens: 20000, minVisits: 5, companyPrefixes: [],
-        fallbacks: 2, switchMarginPP: 10, switchCheckMinutes: 60 },
+        fallbacks: 2, switchMarginPP: 10, switchCheckMinutes: 60, maxAutoMoves: 2 },
       current: { details, unassigned, summary }, lastRunAt: Date.now(), lastPushedAt: Date.now(), nextRunAt: Date.now() + 86400000,
       history: [{ at: Date.now(), note: '完成自动分配', summary }]
     });
@@ -132,7 +141,10 @@ async function verify() {
     assert.equal(await page.$$eval('.af-group', groups => groups.length), targets.length);
     assert.equal(await page.$eval('.af-donut b', el => Number(el.textContent)), details.length + unassigned.length);
     const limits = i => page.$eval(`.af-group:nth-child(${i + 1}) .af-group-limits`, el => el.innerText);
-    assert.match(await limits(0), /5\/5[\s\S]*并发上限\s*3[\s\S]*\+11.5/);
+    assert.match(await limits(0), /5\/5[\s\S]*常规并发\s*3[\s\S]*\+11.5/);
+    const concurrency = await page.$eval('.af-group-limits span:nth-child(2)', el => el.title);
+    assert.match(concurrency, /首选.*1 个.*4/);
+    assert.match(concurrency, /备选.*共享池.*今日优先/);
     assert.match(await limits(1), /-7.4/);
     assert.match(await limits(12), /1\/0/);
     assert.match(await limits(13), /0\/5[\s\S]*—/);
@@ -147,6 +159,11 @@ async function verify() {
     assert.equal(await usageRow(employee), '15.1M / 197.1M');
     assert.equal(await usageRow('.af-person[data-key="user:124"]'), '—');
     assert.match(await page.$eval(employee, el => el.title), /177M/);
+    const switchInfo = /14:08.*glm2-青岚 → glm1-南星.*自动重排/;
+    assert.match(await page.$eval(employee, el => el.title), switchInfo);
+    assert.match(await page.$eval(employee + ' .af-switch', el => el.title), switchInfo);
+    assert.match(await page.$eval('.af-person[data-key="user:124"]', el => el.title), /共享池 → glm1-南星.*水位切换/);
+    assert.equal(await page.$(`.af-person[data-key="${details[4].ip}"] .af-switch`), null);
     for (const theme of ['dark', 'claude', 'light']) {
       await page.evaluate(theme => applyTheme(theme), theme);
       await checkLayout(theme);
@@ -211,10 +228,19 @@ async function verify() {
     await save('/affinity/recompute', {});
     await click('[data-af=rules]');
     assert.match(await page.$eval('#affinityEditor', el => el.innerText), /完成自动分配/);
-    assert.match(await page.$eval('#affinityEditor', el => el.innerText), /并发上限/);
+    const rules = await read('#affinityEditor');
+    assert.match(rules, /每天最多.*1 次.*每轮最多.*2 人/);
+    assert.match(rules, /今日已切换\s*3 位/);
+    assert.match(rules, /首选.*旧会话/);
+    assert.ok(rules.includes(concurrency));
+    await click('.af-rules details summary');
+    assert.match(await page.$eval('.af-rules details', el => el.innerText), switchInfo);
+    assert.equal(await page.$$eval('.af-rules details li', els => els.length), 3);
+    await checkLayout('rules');
     await page.keyboard.press('Escape');
     await page.waitForSelector('#affinityEditor[open]', { hidden: true });
     await click('[data-tab=shared]');
+    assert.ok((await page.$eval('.af-person:last-child .af-switch', el => el.title)).includes(targets[6].name + ' → 共享池'));
     assert.equal(await usageRow('.af-person:last-child'), '100');
     assert.equal(await page.$$eval('.af-person', els => els.length), unassigned.length);
     assert.equal(await page.$$eval('.af-user:disabled', els => els.length), 1);
@@ -231,6 +257,7 @@ async function verify() {
     assert.ok(await page.$(`.af-grid [data-group="${targets[11].name}"] .af-free`));
     await checkLayout('today');
     await click('.af-person[data-ip="198.51.100.4"] .af-user');
+    assert.match(await read('#affinityEditor'), /→ 共享池.*账号已停用/);
     await page.select('#afTarget', targets[11].name);
     const risk = async pattern => {
       assert.match(await page.$eval('.af-risk', el => el.innerText), pattern);
@@ -276,6 +303,7 @@ async function verify() {
     assert.deepEqual(await sameIP(), ['user:123']);
     await page.keyboard.press('Escape');
     await drag(employee, '.af-index button:nth-child(13)', targets[12]);
+    assert.match(await read('#affinityEditor'), switchInfo);
     assert.match(await read('#affinityEditor'), /15\.1M \/ 197\.1M/);
     assert.match(await read('#affinityEditor'), /177M/);
     assert.match(await page.$eval('#affinityEditor', el => el.innerText), /203\.0\.113\.123/);
@@ -333,6 +361,8 @@ async function verify() {
     await page.waitForSelector('[data-tab=today]:disabled');
     assert.equal(await page.$eval('#afTarget', el => el.value), targets[2].name);
     assert.equal(await read('.af-edit-usage'), '今日用量暂不可用');
+    assert.equal(await page.$('.af-edit-switch'), null);
+    assert.equal(await page.$('.af-person .af-switch'), null);
     assert.equal(await usageRow(employee), '—');
     await click('[data-af=cancel]');
     todayUsage = usage;
@@ -364,7 +394,7 @@ async function verify() {
     await page.setViewport({ width: 320, height: 650, isMobile: true, hasTouch: true });
     await checkLayout('narrow');
     assert.deepEqual(errors, []);
-    console.log('通过亲和看板验证（同出口员工、多 IP 搜索、旧绑定、动态名额、并发和周水位、拖放、风险确认、今日访客、跨账号用量、改绑、过期与刷新、今日优先、解除固定、重排、失败回退、三主题与手机布局）');
+    console.log('通过亲和看板验证（同出口员工、多 IP 搜索、旧绑定、动态名额、常规并发和周水位、换组限制和明细、拖放、风险确认、今日访客、跨账号用量、改绑、过期与刷新、今日优先、解除固定、重排、失败回退、三主题与手机布局）');
   } finally {
     await browser?.close();
     server.close();

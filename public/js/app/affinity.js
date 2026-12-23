@@ -7,6 +7,7 @@ const affinityView = (function () {
   const editor = document.getElementById('affinityEditor');
   const notice = document.getElementById('affinityNotice');
   const tiers = { clean: '正常', watch: '观测', calm: '冷静', retired: '已停用' };
+  const concurrencyTip = '仅实名绑定员工使用自己的首选账号时可额外借用 1 个并发，放宽后总并发最多 4 个。备选、共享池及全局今日优先均按常规并发执行。限流和额度限制不变。';
   const icons = {
     refresh: '<path d="M20 11a8 8 0 1 0-2.34 6M20 4v7h-7"/>',
     search: '<circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/>',
@@ -45,6 +46,15 @@ const affinityView = (function () {
     timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
   });
 
+  function switchNote(v, day) {
+    const record = state.switches?.[visitorKey(v)];
+    if (!record) return v.switchedToday ? '今日已切换' : '';
+    // 共享池的访客没有 account。手动改绑后，旧首选不再代表当前绑定。
+    if (record.day !== day || (record.to ?? null) !== (v.account ?? null)) return '';
+    const when = record.at ? '北京时间 ' + beijing(record.at) : '今日';
+    return `${when} · ${record.from || '共享池'} → ${record.to || '共享池'} · ${record.reason || '水位切换'}`;
+  }
+
   async function request(path, payload) {
     const response = await fetch(API_PREFIX + '/api/affinity' + path, {
       method: payload ? 'POST' : 'GET', headers: authHeaders(), cache: 'no-store',
@@ -65,6 +75,8 @@ const affinityView = (function () {
     const details = data.current?.details || [];
     const unassigned = data.current?.unassigned || [];
     visitors = new Map([...details, ...unassigned].map(v => [visitorKey(v), v]));
+    const day = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    for (const v of visitors.values()) v.switchNote = switchNote(v, day);
     groups = new Map();
     for (const target of data.targets || []) groups.set(target.name, { ...target, people: [] });
     for (const v of details) {
@@ -151,11 +163,11 @@ const affinityView = (function () {
     const ips = addresses(v);
     const identity = staffLabel(v);
     const location = [identity, ips[0], ips.length > 1 && '+' + (ips.length - 1)].filter(Boolean).join(' · ');
-    const fallbackNote = v.account && v.fallbacks?.length ? `\n备选顺序 ${v.fallbacks.join(' → ')}` : '';
-    const switchNote = v.switchedToday ? `\n今日已因水位切换到 ${v.account}` : '';
-    const title = `${name} · ${identity || '按 IP 绑定'} · ${ips.join('、')}\n${usageDetail(v)}\n${v.reason || ''}${fallbackNote}${switchNote}`;
+    const fallbackNote = v.account && v.fallbacks?.length ? `备选顺序 ${v.fallbacks.join(' → ')}` : '';
+    const title = [`${name} · ${identity || '按 IP 绑定'} · ${ips.join('、')}`, usageDetail(v), v.switchNote,
+      v.reason, fallbackNote].filter(Boolean).join('\n');
     const main = high(v) ? `<span class="af-high" title="高用量主用户" aria-label="高用量主用户">${icon('crown')}</span>` : '';
-    const switched = v.switchedToday ? `<span class="af-switch" title="今日已因水位切换" aria-label="今日已切换">${icon('clock')}</span>` : '';
+    const switched = v.switchNote ? `<span class="af-switch" title="${text(v.switchNote)}" aria-label="今日已切换">${icon('clock')}</span>` : '';
     return `<div class="af-person${pinned(v) ? ' af-pinned' : ''}" data-key="${text(visitorKey(v))}" data-ip="${text(v.ip)}" draggable="${!!active}" title="${text(title)}">
       <button data-af="edit" class="af-user"${active ? ' draggable="true"' : ' disabled'}>
         <span class="af-handle">${active ? icon('grip') : ''}</span>
@@ -178,7 +190,7 @@ const affinityView = (function () {
     const pct = value => Number.isFinite(value) ? +value.toFixed(1) + '%' : '—';
     const lead = Number.isFinite(g.aheadPct) ? +g.aheadPct.toFixed(1) : null;
     const delta = lead == null ? '—' : (lead > 0 ? '+' : '') + lead + ' pp';
-    const limitTip = `已绑定 ${size} 人，自动名额 ${slots} 人，手动固定上限 ${maxSize()} 人`;
+    const limitTip = `已绑定 ${size} 人，自动名额 ${slots} 人，每组最多 ${maxSize()} 人。名额临时减少时保留原成员。`;
     const active = state.todayPriority?.account === g.name;
     const priority = g.tier === 'retired' ? '' : `<button class="af-priority" data-af="priority" aria-pressed="${active}"
       title="${active ? '取消今日优先' : '今日优先使用'} ${text(g.name)}"
@@ -196,7 +208,7 @@ const affinityView = (function () {
           ${g.quotaPaced ? '配速中' : '已绑'} <b>${size}/${slots}</b>
           <i style="--slots:${Math.max(1, slots)};--filled:${filled}%"></i>
         </span>
-        <span>并发上限 <b>${text(g.concurrency ?? '—')}</b></span>
+        <span title="${concurrencyTip}">常规并发 <b>${text(g.concurrency ?? '—')}</b></span>
         <span title="周已用比例减去工作时间理论水位，正值表示超前，单位为百分点" class="${lead > state.config.switchMarginPP ? 'af-excess' : ''}">周偏差 <b>${delta}</b></span>
       </div>
       <div class="af-group-usage">
@@ -273,7 +285,7 @@ const affinityView = (function () {
     }, Math.max(0, priority.expiresAt - Date.now()));
     return `<div class="af-priority-banner" role="status">${icon('clock')}
       <div><b>今日优先 · ${text(priority.account)}</b> 北京时间 ${beijing(priority.expiresAt)} 自动恢复
-        <p>默认绑定保留。达到并发上限、额度耗尽或账号不可用时自动回退。</p></div>
+        <p>默认绑定保留。常规并发已满、额度耗尽或账号不可用时自动回退。</p></div>
       <button class="af-btn" data-af="priority" ${!state.relayConfigured || state.todayPriorityError ? 'disabled' : ''}>取消优先</button>
     </div>`;
   }
@@ -335,7 +347,7 @@ const affinityView = (function () {
       <p>立即生效，至北京时间明天 00:00 自动恢复。</p></div>
       ${current ? `<p>将替换当前优先账号 <strong>${text(current)}</strong>。</p>` : ''}
       <p>符合条件的请求会优先尝试该账号。默认分组和手动固定保持不变。</p>
-      <p class="af-preview">达到并发上限、额度耗尽、模型不匹配或账号不可用时，自动回退到常规调度。</p>
+      <p class="af-preview">今日优先不借用额外并发。常规并发已满、额度耗尽、模型不匹配或账号不可用时，自动回退到常规调度。</p>
       ${tier !== 'clean' ? `<p class="af-warning">此账号处于${tiers[tier]}状态，集中用量可能增加风控风险。</p>` : ''}`,
       '确认今日优先', name);
   }
@@ -345,19 +357,24 @@ const affinityView = (function () {
     const dropped = state.current?.droppedPins || [];
     const history = (state.history || []).map(h =>
       `<li><time>${time(h.at)}</time>${text(h.note)}</li>`).join('');
-    const switchedToday = [...visitors.values()].filter(v => v.switchedToday).length;
+    const switchedToday = [...visitors.values()].filter(v => v.switchNote);
     showDialog('分配规则与记录', `<div class="af-rules">
-      <p><b>识别访客</b>　同一 IP 下的员工按中转用户分别分组，同一员工跨 IP 合并。未识别的访客和原有 IP 固定仍按 IP 处理。最近 ${cfg.windowDays} 天访问至少 ${cfg.minVisits} 次，且首次访问已满 24 小时即可参与。管理员可确认后提前固定。${cfg.companyPrefixes.length ? '限定网段 ' + text(cfg.companyPrefixes.join('、')) : '不限制网段。'}</p>
-      <p><b>今日用量</b>　按北京时间零点起的实际请求统计 Tokens，包含缓存读写。换组前的用量仍计入当时使用的账号。访客行显示本账号用量 / 今日总量，未绑定时仅显示总量。员工总量与首页排行口径一致，含其他平台与外部资源。按 IP 绑定时仅统计该 IP 的站内请求。分组计算使用不含缓存的输入输出量。</p>
-      <p><b>分配名额</b>　结合历史日均、今日 Tokens 和请求量评估负载，按账号 5 小时和每周剩余额度、周水位和并发上限分组。每个账号自动分配至多一位高用量主用户，优先保留手动固定。</p>
-      <p><b>已绑 / 自动名额</b>　已绑人数包含手动固定。超过自动名额需确认，每组最多固定 ${cfg.maxCohort} 人。并发上限限制同时处理的请求数。</p>
-      <p><b>周偏差</b>　周已用比例减去工作时间理论水位，单位为百分点（pp）。偏差大于 ${cfg.switchMarginPP} 个百分点时，巡检会检查备选是否有余量。自动切换当天优先保留新首选，手动固定不自动切换。</p>
-      <p><b>请求调度</b>　新会话优先尝试亲和账号。满载或不可用时，依次尝试最多 ${cfg.fallbacks} 个备选，再回退到共享池。已有会话可能沿用原账号。今日优先也受并发上限约束，北京时间次日零点失效。</p>
-      <dl><dt>自动重排</dt><dd>${state.autoEnabled ? '每 ' + state.intervalHours + ' 小时' : '已关闭'}</dd>
+      <p><b>换组限制</b>　后台自动重排、巡检和水位切换合计，每人按北京时间每天最多更换 1 次首选，正常每轮最多调整 ${cfg.maxAutoMoves ?? 3} 人。账号冻结、移除等导致绑定失效时，优先退出失效账号。手动操作单独处理。</p>
+      <p><b>请求调度</b>　亲和首选优先于旧会话使用的账号。首选不可用时，依次尝试最多 ${cfg.fallbacks} 个备选，再回退到共享池。全局今日优先在北京时间次日零点失效。</p>
+      <p><b>常规并发</b>　${concurrencyTip}</p>
+      <dl><dt>今日已切换</dt><dd>${switchedToday.length} 位</dd>
+        <dt>自动重排</dt><dd>${state.autoEnabled ? '每 ' + state.intervalHours + ' 小时' : '已关闭'}</dd>
         <dt>水位巡检</dt><dd>${state.switchCheck?.autoEnabled ? '每 ' + state.switchCheck.intervalMinutes + ' 分钟' : '已关闭'}${state.switchCheck?.lastError ? ' · ' + text(state.switchCheck.lastError) : ''}</dd>
-        <dt>今日已切换</dt><dd>${switchedToday} 位</dd>
         <dt>上次运行</dt><dd>${time(state.lastRunAt)}</dd><dt>下次运行</dt><dd>${time(state.nextRunAt)}</dd>
         <dt>上次推送</dt><dd>${time(state.lastPushedAt)}</dd></dl>
+      ${switchedToday.length ? `<details><summary>今日换组明细</summary><ul>${switchedToday.map(v =>
+        `<li><b>${text(label(v))}</b>${text(v.switchNote)}</li>`).join('')}</ul></details>` : ''}
+      <h5>分组和用量</h5>
+      <p><b>识别访客</b>　同一 IP 下的员工按中转用户分别分组，同一员工跨 IP 合并。未识别的访客和原有 IP 固定仍按 IP 处理。最近 ${cfg.windowDays} 天访问至少 ${cfg.minVisits} 次，且首次访问已满 24 小时即可参与。管理员可确认后提前固定。${cfg.companyPrefixes.length ? '限定网段 ' + text(cfg.companyPrefixes.join('、')) : '不限制网段。'}</p>
+      <p><b>今日用量</b>　按北京时间零点起的实际请求统计 Tokens，包含缓存读写。换组前的用量仍计入当时使用的账号。访客行显示本账号用量 / 今日总量，未绑定时仅显示总量。员工总量与首页排行口径一致，含其他平台与外部资源。按 IP 绑定时仅统计该 IP 的站内请求。分组计算使用不含缓存的输入输出量。</p>
+      <p><b>分配名额</b>　结合历史日均、今日 Tokens 和请求量评估负载，按账号 5 小时和每周剩余额度、周水位和常规并发分组。优先保留手动固定，尽量将高用量主用户分散到不同账号。</p>
+      <p><b>已绑 / 自动名额</b>　已绑人数包含手动固定。容量临时收缩时保留原成员，已绑人数可超过动态名额，每组仍最多 ${cfg.maxCohort} 人。</p>
+      <p><b>周偏差</b>　周已用比例减去工作时间理论水位，单位为百分点（pp）。偏差大于 ${cfg.switchMarginPP} 个百分点时，巡检会检查备选是否有余量。自动切换当天优先保留新首选，手动固定不自动切换。</p>
       ${dropped.length ? `<h5>已失效的固定</h5>${dropped.map(p => `<p>${text(visitorKey(p))} · ${text(p.account)} · ${text(p.reason)}</p>`).join('')}` : ''}
       <h5>最近变更</h5><ul>${history || '<li>暂无记录</li>'}</ul></div>`);
   }
@@ -377,7 +394,7 @@ const affinityView = (function () {
     riskPanel.querySelector('input').checked = false;
     save.disabled = blocked || !!risk;
     save.textContent = auto ? '解除固定' : same ? '固定到当前账号' : '确认并固定';
-    let message = '重排时保留该绑定。已有会话可能沿用原账号。';
+    let message = '重排时保留该绑定。后续请求优先尝试新的首选账号。';
     if (auto) message = '该访客将恢复自动分配，首选账号可能保持不变。';
     else if (!group) message = '请选择一个可用账号。';
     else if (issue) message = issue;
@@ -402,7 +419,8 @@ const affinityView = (function () {
     showDialog('修改亲和绑定', `<div class="af-info"><b>${text(label(v))}</b><code>${text(staffLabel(v) || '按 IP 绑定')}</code>
       <p>${addresses(v).map(text).join('、')}</p>
       <p class="af-edit-usage">${text(usageDetail(v))}</p></div>
-      <p>当前账号　<strong>${text(v.account || '共享池')}</strong> · ${pinned(v) ? '手动固定' : v.switchedToday ? '今日已水位切换' : v.account ? '自动分配' : '未绑定'}</p>
+      <p>当前账号　<strong>${text(v.account || '共享池')}</strong> · ${pinned(v) ? '手动固定' : v.account ? '自动分配' : '未绑定'}</p>
+      ${v.switchNote ? `<p class="af-preview af-edit-switch">最近换组　${text(v.switchNote)}</p>` : ''}
       ${v.fallbacks?.length ? `<p class="af-preview">当前备选　${v.fallbacks.map(text).join(' → ')}</p>` : ''}
       <label for="afTarget">首选账号（已绑 / 自动名额）</label>
       <select id="afTarget"><option value=""${pinned(v) ? '' : ' disabled'}>${pinned(v) ? '恢复自动分配' : '选择目标账号'}</option>${options}</select>
@@ -575,7 +593,7 @@ const affinityView = (function () {
     }
     if (action === 'recompute') {
       editing = null;
-      showDialog('重新分配账号', '<p>按最新访客用量、请求量、账号剩余额度和并发上限重新分组并推送到中转站。有效的手动固定会保留，自动分配的访客可能更换首选账号。</p>', '确认重新分配');
+      showDialog('重新分配账号', '<p>按最新访客用量、请求量、账号剩余额度和常规并发重新分组并推送到中转站。有效的手动固定会保留。手动重排独立于后台自动换组限制，可能改变多人的首选账号。</p>', '确认重新分配');
     }
     if (action === 'save') save();
   });
@@ -595,6 +613,8 @@ const affinityView = (function () {
       // 长时间打开看板时，过零点即停止显示昨日用量，保留正在编辑的绑定。
       if (state.todayUsage) usageTimer = setTimeout(() => {
         state.todayUsage = null;
+        for (const v of visitors.values()) v.switchNote = '';
+        editor.querySelector('.af-edit-switch')?.remove();
         clearTimeout(priorityTimer);
         render();
         const detail = editor.querySelector('.af-edit-usage');
