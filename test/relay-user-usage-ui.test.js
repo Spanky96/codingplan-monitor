@@ -68,7 +68,7 @@ test('the full pie shows labels and all hover details, the bar view contains onl
     assert.equal(calls[0].path, '/r/user-usage');
     calls[0].respond(data);
     await turn();
-    assert.match(el('.ru-info').textContent, /站内 2 人 · 16 次请求 · 截至 2026\/12\/18 13:30/);
+    assert.match(el('.ru-info').textContent, /站内 2 项 · 16 次请求 · 截至 2026\/12\/18 13:30/);
     assert.doesNotMatch(el('.rc-seg').innerHTML, /five_hour/);
     assert.match(el('select').innerHTML, /进行中.*已截止/);
     assert.match(result(), /本期已用额度.*3%.*100%.*站内实扣 \$1\.60.*\$3\.20.*33\.5M/s);
@@ -190,7 +190,7 @@ test('a single outside reading uses a horizontal right hand leader and never inc
     ui.openRelaySubscriptionDetail('r');
     calls[0].respond(only);
     await turn();
-    assert.match(el('.ru-info').textContent, /站内 0 人 · 0 次请求/);
+    assert.match(el('.ru-info').textContent, /站内 0 项 · 0 次请求/);
     const point = ui.relayPieLayout(ui.relayReportStats(only, false)).labels[0];
     assert.equal(point.x, 1);
     assert.ok(Math.abs(point.y) < 1e-10);
@@ -254,7 +254,35 @@ test('absent charges do not create a misleading pie or allocate an official quot
     assert.match(result(), /本期暂无用量/);
 });
 
-test('admin merge config groups rows in the pie, is skipped when masked and saves via the key endpoint', async () => {
+test('guest views keep server aggregates without exposing members or counting outside twice', async () => {
+    const { ui, calls, charts, el, click, result } = setup();
+    ui.openRelaySubscriptionDetail('r');
+    calls[0].respond({ ...data, other: null, includesOutside: true,
+        users: [{ name: '合并组', charged: 3.2, tokens: 33500000, mergedFrom: 'Alice、Bob' }] });
+    await turn();
+    assert.doesNotMatch(el('relayUserUsage').innerHTML, /data-split|data-merges/);
+    assert.deepEqual(Array.from(charts[0].config.series[0].data, row => row.value), [3.2]);
+    assert.match(result(), /含站外折算.*\$3\.20.*含站外估算.*33\.5M.*合并组.*100\.0%/s);
+    assert.doesNotMatch(result() + el('.ru-info').textContent, /站内|NaN|Alice|Bob|合并自|其他（站外估算）/);
+    click({ split: '' });
+    click({ merges: '' });
+    assert.ok(!el('ruMergeOverlay').classList.contains('active'));
+    click({ chart: 'bar' });
+    assert.match(result(), /合并组.*扣费金额.*\$3\.20/);
+    assert.doesNotMatch(result(), /NaN|Alice|Bob|合并自|其他（站外估算）/);
+    ui._privacyForced = true;
+    ui.syncRelaySubscriptionDetail();
+    assert.match(result(), /用户1.*\$3\.20/);
+    assert.doesNotMatch(result(), /用户2|合并组|Alice|Bob/);
+    click({ reload: '' });
+    calls[1].respond({ ...data, other: null, includesOutside: true,
+        users: [{ name: '用户1', charged: null, tokens: 1000000 }] });
+    await turn();
+    assert.match(result(), /用户1.*扣费金额">—.*1M.*生图">—/);
+    assert.doesNotMatch(result() + el('.ru-info').textContent, /NaN|Infinity|null/);
+});
+
+test('admin merge config groups rows before masking and saves via the key endpoint', async () => {
     const { ui, calls, charts, el, click, result } = setup();
     ui.isAdmin = () => true;
     ui.FEATURES = { relayEnabled: false, relaySubscriptionUsageEnabled: false, relaySubscriptionTelemetryEnabled: false };
@@ -289,18 +317,72 @@ test('admin merge config groups rows in the pie, is skipped when masked and save
     click({ merges: '' });
     assert.equal(el('ruMergeInput').value, '合并组 = Bob, 其他（站外估算）');
     // 改配置保存:PUT 按不透明 key 发送,成功后当前视图自动重载
-    el('ruMergeInput').value = '仰一鸣 = Bob, 其他（站外估算）, <Alice>';
+    el('ruMergeInput').value = '新组 = Bob，其他（站外估算）, <Alice>';
     ui.saveRelayUserMerges();
     await turn(); await turn();
     assert.deepEqual(puts, [{ url: '/api/relay/subscriptions/user-merges/r',
-        body: { userMerges: [{ users: ['Bob', '其他（站外估算）', '<Alice>'], showname: '仰一鸣' }] } }]);
+        body: { userMerges: [{ users: ['Bob', '其他（站外估算）', '<Alice>'], showname: '新组' }] } }]);
     assert.equal(calls.length, 2, 'saving reloads the report with the new merges');
     calls[1].respond(merged);
     await turn();
-    // 脱敏视图整体跳过合并:配置不生效,真实成员名与合并名都不外泄
+    // 隐私模式保留合计，成员、组名和编辑器均不可见。
+    click({ merges: '' });
     ui._privacyMode = true;
     ui.syncRelaySubscriptionDetail();
     await turn();
-    assert.doesNotMatch(result(), /合并组|仰一鸣|Bob|Alice/);
+    assert.doesNotMatch(result(), /合并组|新组|Bob|Alice|合并自|其他（站外估算）/);
     assert.match(result(), /用户1/);
+    assert.deepEqual(Array.from(charts.at(-1).config.series[0].data, row => row.value), [2.6, 0.6]);
+    assert.equal(el('ruMergeInput').value, '');
+    assert.ok(!el('ruMergeOverlay').classList.contains('active'));
+    ui._privacyMode = false;
+    ui.syncRelaySubscriptionDetail();
+    assert.match(result(), /合并组/);
+    click({ split: '' });
+    assert.match(result(), /Bob/);
+    click({ reload: '' });
+    calls[2].respond({ ...data, userMerges: [] });
+    await turn();
+    assert.equal(el('[data-split]').hidden, true);
+    click({ reload: '' });
+    calls[3].respond(merged);
+    await turn();
+    assert.equal(el('[data-split]').textContent, '拆开');
+    assert.match(result(), /合并组/);
+});
+
+test('logout clears the editor and ignores a pending admin report and save after reopening as guest', async () => {
+    const { ui, calls, el, click, result } = setup();
+    ui.isAdmin = () => true;
+    ui.FEATURES = { relayEnabled: false, relaySubscriptionUsageEnabled: false, relaySubscriptionTelemetryEnabled: false };
+    ui.API_PREFIX = '';
+    ui.authHeaders = () => ({});
+    let respondSave, logouts = 0;
+    ui.logoutAdmin = () => logouts++;
+    ui.fetch = () => new Promise(resolve => { respondSave = resolve; });
+    const merged = { ...data, userMerges: [{ users: ['Bob', '<Alice>'], showname: '合并组' }] };
+    ui.openRelaySubscriptionDetail('r');
+    calls[0].respond(merged);
+    await turn();
+    click({ split: '' });
+    click({ merges: '' });
+    assert.match(el('ruMergeInput').value, /Bob/);
+    ui.saveRelayUserMerges();
+    click({ reload: '' });
+    ui.isAdmin = () => false;
+    ui.captureAdminSession = () => 2;
+    ui.isCurrentAdminSession = session => session === 2;
+    ui.closeModal('modalOverlay');
+    assert.equal(el('ruMergeInput').value, '');
+    assert.ok(!el('ruMergeOverlay').classList.contains('active'));
+    assert.ok(!ui._ruMergeConfigs?.r);
+    ui.openRelaySubscriptionDetail('r');
+    calls[2].respond({ ...data, users: [{ ...data.users[0], name: '合并组' }], other: null });
+    await turn();
+    calls[1].respond(merged);
+    respondSave({ status: 401 });
+    await turn();
+    assert.equal(logouts, 0);
+    assert.match(result(), /合并组/);
+    assert.doesNotMatch(result(), /Bob|Alice|合并自/);
 });

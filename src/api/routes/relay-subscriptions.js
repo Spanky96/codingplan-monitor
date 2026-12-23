@@ -10,7 +10,7 @@ const { createSubscriptionStore } = require('../relay-subscription-store');
 const { createRelaySubscriptionClient, RelayRequestError, PAGE_SIZE } = require('../relay-subscription-client');
 const { createSubscriptionUsage } = require('../relay-subscription-usage');
 const { createSubscriptionTelemetry } = require('../relay-subscription-telemetry');
-const { createUserUsage, reader, isLan, inScope, CYCLES } = require('../relay-user-usage');
+const { createUserUsage, reader, isLan, inScope, CYCLES, guestUsageReport } = require('../relay-user-usage');
 
 const ACCOUNTS_ROUTE = '/api/relay/accounts';
 const SUBSCRIPTIONS_ROUTE = '/api/relay/subscriptions';
@@ -245,17 +245,17 @@ function registerMonitoring(app, store, usage, details) {
 }
 
 function registerUserUsage(app, store, usage, details) {
-    app.get(SUBSCRIPTIONS_ROUTE + '/:key/user-usage', responseHandler(async (req, res) => {
-        res.set('Cache-Control', 'private, no-store');
+    app.get(SUBSCRIPTIONS_ROUTE + '/:key/user-usage', dashboardMiddleware, responseHandler(async (req, res) => {
+        const admin = isAuthed(req);
         // 分用户明细的可见面:管理员内外网都可看(带密码鉴权);普通用户仅限局域网直连
-        if (!isLan(req) && !isAuthed(req)) return res.status(403).json({ error: '用户用量仅限管理员或局域网查看' });
+        if (!isLan(req) && !admin) return res.status(403).json({ error: '用户用量仅限管理员或局域网查看' });
         const { cycle, period } = req.query;
         if ((cycle !== undefined && !CYCLES.includes(cycle)) ||
             (period !== undefined && (typeof period !== 'string' || !/^\d{1,15}$/.test(period)))) {
             return res.status(400).json({ error: '查询周期无效' });
         }
         const link = () => store.list().find(row => row.key === req.params.key &&
-            details.eligible(row) && (row.isPublic || isAuthed(req)));
+            details.eligible(row) && (row.isPublic || admin));
         const missing = () => res.status(404).json({ error: '未找到监控关联' });
         const row = link();
         if (!row) return missing();
@@ -263,15 +263,18 @@ function registerUserUsage(app, store, usage, details) {
         if (!inScope(reading) || !link()) return missing();
         let result;
         try {
-            const masked = !isAuthed(req) && privacy.forcedPrivacy({ headers: req.headers, socket: req.socket });
-            result = await details.report(row, cycle, period, masked);
+            result = await details.report(row, cycle, period, false);
         } catch {
             return res.status(502).json({ error: '分用户用量暂时不可用，请稍后重试' });
         }
-        if (!link()) return missing();
+        const current = link();
+        if (!current) return missing();
         if (!result) return res.status(404).json({ error: '未找到该周期的用量' });
-        // 合并配置随报表下发:前端按名称合并展示(隐私脱敏视图由前端跳过,避免真实名外泄)
-        res.json({ ...result, userMerges: Array.isArray(row.userMerges) ? row.userMerges : [] });
+        // 读取期间管理员可能更新了规则，按最新配置合并，最后再替换为匿名序号。
+        const rules = current.userMerges || [];
+        if (admin) return res.json({ ...result, userMerges: rules });
+        const masked = privacy.forcedPrivacy({ headers: req.headers, socket: req.socket });
+        res.json(guestUsageReport(result, rules, masked));
     }));
     details.start(store, usage);
 }

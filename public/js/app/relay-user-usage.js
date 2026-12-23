@@ -22,8 +22,7 @@ function relayReportTokens(value) {
 }
 
 // 管理员配置的合并规则：命中成员的数值求和，显示名取配置的 showname。
-// mergedFrom 记录成员名单，表格/饼图悬浮可见。隐私脱敏视图必须整体跳过——
-// 成员名是真实用户名，脱敏行名对不上配置，且部分命中时会把真实名带进脱敏视图。
+// 仅管理员收到规则，访客报表已由服务端合并。成员名单只供管理员非隐私视图悬浮查看。
 function relayApplyUserMerges(rows, merges) {
   if (!Array.isArray(merges)) return rows;
   for (const merge of merges) {
@@ -51,9 +50,9 @@ function relayReportStats(report, masked, keepRaw) {
   var station = { charged: 0, tokens: 0, imageRequests: 0, images: 0, requests: 0 };
   var palette = activityPalette();
   var rows = report.users.map(function(user, index) {
-    Object.keys(station).forEach(function(field) { station[field] += user[field]; });
+    Object.keys(station).forEach(function(field) { station[field] += user[field] ?? 0; });
     return {
-      ...user, name: masked || !user.name ? '用户' + (index + 1) : user.name,
+      ...user, mergedFrom: null, name: user.name || '用户' + (index + 1),
       color: palette[(index + 10) % palette.length]
     };
   });
@@ -66,7 +65,12 @@ function relayReportStats(report, masked, keepRaw) {
     totals[id] += other[id];
   });
   if (outside) rows.push(outside);
-  if (!masked && !keepRaw && Array.isArray(report.userMerges)) rows = relayApplyUserMerges(rows, report.userMerges);
+  if (!keepRaw && Array.isArray(report.userMerges)) rows = relayApplyUserMerges(rows, report.userMerges);
+  // 先匹配规则再脱敏，避免隐私模式意外重新拆出各成员。
+  if (masked) rows.forEach(function(row, index) {
+    if (row !== outside) row.name = '用户' + (index + 1);
+    row.mergedFrom = null;
+  });
   var basis = relayReportBasis(report);
   rows.sort(function(a, b) { return (b.charged || 0) - (a.charged || 0); });
   rows.forEach(function(row) {
@@ -80,7 +84,8 @@ function relayReportStats(report, masked, keepRaw) {
         : value > 0 && value < 0.01 ? '<0.01%' : value.toFixed(2) + '%';
     }
   });
-  return { rows, chartRows: rows.filter(function(row) { return row.charged > 0; }), station, totals, outside, basis };
+  return { rows, chartRows: rows.filter(function(row) { return row.charged > 0; }), station, totals, outside, basis,
+    includesOutside: report.includesOutside === true };
 }
 
 function relayReportBasis(report) {
@@ -98,12 +103,12 @@ function relayReportBasis(report) {
 function relayReportFields(stats) {
   return [
     ...(stats.basis ? [{ label: stats.basis.column, value: function(row) { return row.allocation; } }] : []),
-    { label: stats.outside?.charged ? '扣费金额' : '实际扣费', value: function(row) {
+    { label: stats.includesOutside || stats.outside?.charged ? '扣费金额' : '实际扣费', value: function(row) {
       return row.charged == null ? '—' : (row === stats.outside ? '折合 ' : '') + relayReportMoney(row.charged);
     } },
     { label: 'Token', value: function(row) { return row.tokens == null ? '—' : relayReportTokens(row.tokens); } },
     { label: '生图', value: function(row) {
-      return row.imageRequests == null ? '—' : row.imageRequests.toLocaleString('en-US') + ' 次 / ' + row.images.toLocaleString('en-US') + ' 张';
+      return row.imageRequests == null || row.images == null ? '—' : row.imageRequests.toLocaleString('en-US') + ' 次 / ' + row.images.toLocaleString('en-US') + ' 张';
     } }
   ];
 }
@@ -216,9 +221,10 @@ function relayReportSummary(stats) {
   return '<div class="ru-metrics' + (basis ? ' ru-has-basis' : '') + '">'
     + (basis ? '<div>' + basis.label + '<strong>' + esc(basis.display)
       + (basis.month ? '' : ' <small>/ 100%</small>') + '</strong></div>' : '')
-    + '<div title="站内实扣 ' + esc(relayReportMoney(stats.station.charged)) + '">'
-    + (outside?.charged ? '扣费（含站外折算）' : '实际扣费') + '<strong>' + esc(relayReportMoney(totals.charged)) + '</strong></div>'
-    + '<div title="站内 ' + relayReportTokens(stats.station.tokens) + '">Token' + (outside?.tokens ? '（含站外估算）' : '')
+    + (stats.includesOutside ? '<div>' : '<div title="站内实扣 ' + esc(relayReportMoney(stats.station.charged)) + '">')
+    + (stats.includesOutside || outside?.charged ? '扣费（含站外折算）' : '实际扣费') + '<strong>' + esc(relayReportMoney(totals.charged)) + '</strong></div>'
+    + (stats.includesOutside ? '<div>' : '<div title="站内 ' + relayReportTokens(stats.station.tokens) + '">')
+    + 'Token' + (stats.includesOutside || outside?.tokens ? '（含站外估算）' : '')
     + '<strong>' + relayReportTokens(totals.tokens) + '</strong></div>'
     + '<div>生图次数<strong>' + totals.imageRequests.toLocaleString('en-US') + ' <small>次 / '
     + totals.images.toLocaleString('en-US') + ' 张</small></strong></div></div>';
@@ -233,13 +239,29 @@ function createRelayUserUsageView(key, root) {
   root.innerHTML = '<div class="ru-head"><h3>用户用量</h3><span class="ru-info"></span>'
     + '<span class="ru-actions">'
     + (isAdmin() ? '<button type="button" data-split aria-pressed="false" hidden>拆开</button>'
-      + '<button type="button" data-merges title="配置用户合并展示（管理员）">合并用户</button>' : '')
+      + '<button type="button" data-merges hidden title="配置用户合并展示（管理员）">合并用户</button>' : '')
     + '<button type="button" data-reload>刷新</button></span></div>'
     + '<div class="ru-filters"><div class="rc-seg" role="group" aria-label="统计周期"></div>'
     + '<select aria-label="选择本期或历史周期（北京时间）" hidden></select></div>'
     + '<div class="ru-result"></div>';
   var info = root.querySelector('.ru-info'), cycles = root.querySelector('.rc-seg');
   var periods = root.querySelector('select'), result = root.querySelector('.ru-result');
+  var splitBtn = root.querySelector('[data-split]'), mergeBtn = root.querySelector('[data-merges]');
+
+  function canEditMerges() {
+    return isAdmin() && isCurrentAdminSession(session) && !masked && Array.isArray(report?.userMerges);
+  }
+
+  function syncMergeControls() {
+    if (!mergeBtn || !splitBtn) return;
+    mergeBtn.hidden = !canEditMerges();
+    splitBtn.hidden = mergeBtn.hidden || !report.userMerges.length;
+    if (splitBtn.hidden) split = false;
+    splitBtn.setAttribute('aria-pressed', String(split));
+    splitBtn.textContent = split ? '合并' : '拆开';
+    splitBtn.title = split ? '恢复按合并规则展示' : '临时拆开合并组，查看原始成员明细（管理员）';
+    if (mergeBtn.hidden && _ruMergeKey === key) closeRelayUserMerges();
+  }
 
   function disposeChart() {
     if (observer) observer.disconnect();
@@ -270,8 +292,10 @@ function createRelayUserUsageView(key, root) {
     disposeChart();
     masked = _privacyMode || _privacyForced || serverMasked;
     theme = currentTheme();
+    syncMergeControls();
     var stats = relayReportStats(report, masked, split);
-    info.textContent = '站内 ' + report.users.length + ' 人 · ' + stats.totals.requests.toLocaleString('en-US') + ' 次请求 · 截至 '
+    info.textContent = (stats.includesOutside ? '共 ' + report.users.length + ' 项' : '站内 ' + report.users.length + (isAdmin() ? ' 人' : ' 项'))
+      + ' · ' + stats.totals.requests.toLocaleString('en-US') + ' 次请求 · 截至 '
       + relayReportTime(report.asOf) + '（北京时间）';
     var title = '扣费占比' + (stats.basis?.month ? ' · ' + stats.basis.column : '');
     var head = '<div class="ru-chart-head"><b>' + title + '</b><div class="rc-seg" role="group" aria-label="图表类型">'
@@ -339,6 +363,7 @@ function createRelayUserUsageView(key, root) {
     root.querySelector('[data-reload]').disabled = true;
     if (!background) {
       report = null;
+      syncMergeControls();
       disposeChart();
       info.textContent = '';
       result.innerHTML = '<p class="ru-message" role="status">正在加载用户用量…</p>';
@@ -357,20 +382,18 @@ function createRelayUserUsageView(key, root) {
       var data = response.data;
       if (!response.ok || !data || !Array.isArray(data.users) || !Array.isArray(data.cycles)
         || !Array.isArray(data.periods) || !data.period) throw new Error('No user usage');
+      // 访客只接收已合并报表，拒绝在访客视图中渲染管理员响应。
+      if (!isAdmin() && Array.isArray(data.userMerges)) throw new Error('Unexpected admin report');
       report = data;
       cycle = data.cycle;
       available = data.cycles;
-      // 合并配置随报表下发:缓存给「合并用户」编辑器回显(按视图 key 隔离)
-      _ruMergeConfigs[key] = Array.isArray(data.userMerges) ? data.userMerges : [];
-      // 「拆开」只在确实配置了合并时出现;清空配置后自动收起
-      var splitBtn = root.querySelector('[data-split]');
-      if (splitBtn) splitBtn.hidden = !_ruMergeConfigs[key].length;
       renderControls();
       render();
     } catch (error) {
       if (!current()) return;
       disposeChart();
       report = null;
+      syncMergeControls();
       info.textContent = '';
       result.innerHTML = '<p class="ru-message" role="status">暂时无法读取这期用量，请稍后重试。'
         + '<button type="button" data-reload>重试</button></p>';
@@ -388,16 +411,17 @@ function createRelayUserUsageView(key, root) {
     if (!button) return;
     var action = button.dataset;
     if (action.split !== undefined) {   // 开关按钮:允许重复点击切换合并/拆开
+      if (!canEditMerges() || !report.userMerges.length) return;
       split = !split;
-      button.setAttribute('aria-pressed', String(split));
-      button.textContent = split ? '合并' : '拆开';
-      button.title = split ? '恢复按合并规则展示' : '临时拆开合并组，查看原始成员明细（管理员）';
-      if (report) render();
+      render();
       return;
     }
     if (button.getAttribute('aria-pressed') === 'true') return;
     if (action.reload !== undefined) { load(!!report); return; }
-    if (action.merges !== undefined) { openRelayUserMerges(key); return; }
+    if (action.merges !== undefined) {
+      if (canEditMerges()) openRelayUserMerges(key, report.userMerges);
+      return;
+    }
     if (action.cycle) {
       cycle = action.cycle;
       periodId = '';
@@ -426,6 +450,7 @@ function createRelayUserUsageView(key, root) {
     destroy: function() {
       request++;
       report = null;
+      if (_ruMergeKey === key) closeRelayUserMerges();
       disposeChart();
       root.innerHTML = '';
     }
@@ -436,7 +461,6 @@ function createRelayUserUsageView(key, root) {
 // 配置随订阅落盘(服务端),编辑器一行一条:显示名 = 用户A, 用户B, ...
 // 空内容 = 清空全部合并;配置保存后当前视图立即按新规则重载。
 var _ruMergeKey = null;
-var _ruMergeConfigs = {};
 
 function relayMergeLinesToConfig(text) {
   return String(text || '').split('\n').map(function(line) { return line.trim(); }).filter(Boolean)
@@ -444,7 +468,7 @@ function relayMergeLinesToConfig(text) {
       var eq = line.indexOf('=');
       if (eq <= 0) return null;
       var showname = line.slice(0, eq).trim();
-      var users = line.slice(eq + 1).split(/[,,]/).map(function(name) { return name.trim(); }).filter(Boolean);
+      var users = line.slice(eq + 1).split(/[,，]/).map(function(name) { return name.trim(); }).filter(Boolean);
       if (!showname || !users.length) return null;
       return { users: users, showname: showname };
     }).filter(Boolean);
@@ -454,32 +478,39 @@ function relayMergeConfigToLines(merges) {
   return (merges || []).map(function(merge) { return merge.showname + ' = ' + merge.users.join(', '); }).join('\n');
 }
 
-function openRelayUserMerges(key) {
-  if (!isAdmin()) return;
+function openRelayUserMerges(key, merges) {
+  if (!isAdmin() || relayDetailKey !== key || !Array.isArray(merges)) return;
   _ruMergeKey = key;
-  document.getElementById('ruMergeInput').value = relayMergeConfigToLines(_ruMergeConfigs[key]);
+  document.getElementById('ruMergeInput').value = relayMergeConfigToLines(merges);
   document.getElementById('ruMergeOverlay').classList.add('active');
+}
+
+function closeRelayUserMerges() {
+  _ruMergeKey = null;
+  document.getElementById('ruMergeInput').value = '';
+  closeModal('ruMergeOverlay');
 }
 
 function saveRelayUserMerges() {
   var key = _ruMergeKey;
-  if (!key) return;
+  if (!key || !isAdmin() || relayDetailKey !== key) return;
   var merges = relayMergeLinesToConfig(document.getElementById('ruMergeInput').value);
-  var session = captureAdminSession();
+  var session = captureAdminSession(), view = relayUserUsageView;
+  function current() { return isCurrentAdminSession(session) && view === relayUserUsageView && _ruMergeKey === key; }
   fetch(API_PREFIX + RELAY_SUBSCRIPTIONS_PATH + '/user-merges/' + encodeURIComponent(key), {
     method: 'PUT', headers: authHeaders(), body: JSON.stringify({ userMerges: merges.length ? merges : null })
   })
     .then(function(r) {
+      if (!current()) return null;
       if (r.status === 401) { logoutAdmin(); return null; }
       if (r.ok) return r.json();
       return r.json().then(function(d) { throw new Error(d && d.error ? d.error : ('HTTP ' + r.status)); },
         function() { throw new Error('HTTP ' + r.status); });
     })
     .then(function(d) {
-      if (!d || !isCurrentAdminSession(session)) return;
-      closeModal('ruMergeOverlay');
-      // 本地先按新配置重渲(报表缓存仍带旧值,重载后与服务端一致)
-      if (relayUserUsageView) relayUserUsageView.reload();
+      if (!d || !current()) return;
+      closeRelayUserMerges();
+      if (view) view.reload();
     })
-    .catch(function(e) { if (isCurrentAdminSession(session)) alert('保存失败: ' + e.message); });
+    .catch(function(e) { if (current()) alert('保存失败: ' + e.message); });
 }

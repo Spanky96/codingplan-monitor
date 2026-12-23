@@ -248,4 +248,33 @@ function applyDirectUsage(report, direct) {
     };
 }
 
-module.exports = { createUserUsage, isLan, inScope, reader, CYCLES, directFile, persist, readFile };
+// 直连数据与站外估算在 report() 中已完成取舍和折算。访客只接收展示行，
+// 不传成员名单、原始站外小计或配置。合并顺序与管理员预览一致。
+function guestUsageReport(report, rules, masked) {
+    const outside = '其他（站外估算）';
+    const { other } = report;
+    const absorb = other && rules.some(rule => rule.users.includes(outside));
+    const result = { ...report, other: absorb ? null : other };
+    let rows = report.users.slice();
+    if (absorb && (other.charged > 0 || other.tokens > 0)) {
+        rows.push({ name: outside, cost: other.cost, charged: other.charged, tokens: other.tokens });
+        result.includesOutside = true;
+    }
+    for (const { users, showname } of rules) {
+        const members = rows.filter(row => users.includes(row.name));
+        if (!members.length) continue;
+        const merged = { name: showname };
+        for (const row of members) {
+            for (const field of ['cost', 'charged', 'tokens', 'images', 'imageRequests', 'requests']) {
+                if (Number.isFinite(row[field])) merged[field] = (merged[field] || 0) + row[field];
+            }
+        }
+        rows = rows.filter(row => !users.includes(row.name));
+        rows.push(merged);
+    }
+    rows.sort((a, b) => (b.charged || 0) - (a.charged || 0));
+    result.users = masked ? rows.map((row, i) => ({ ...row, name: '用户' + (i + 1) })) : rows;
+    return result;
+}
+
+module.exports = { createUserUsage, isLan, inScope, reader, CYCLES, directFile, persist, readFile, guestUsageReport };

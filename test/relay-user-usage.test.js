@@ -5,13 +5,40 @@ const assert = require('node:assert/strict');
 const { mkdtemp, rm, readdir, readFile, stat } = require('node:fs/promises');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
-const { createUserUsage, isLan, reader } = require('../src/api/relay-user-usage');
+const { createUserUsage, isLan, reader, guestUsageReport } = require('../src/api/relay-user-usage');
 const { observePeriods, monthOffset, observeOther, estimate } = require('../src/api/relay-user-periods');
 
 const iso = time => new Date(time).toISOString();
 const day = 86400000, hour = 3600000;
 const start = Date.parse('2026-12-11T01:06:57Z');
 const row = { id: 107, key: 'relay-11111111-1111-1111-1111-111111111111', platform: 'openai', type: 'oauth' };
+test('访客先合并站内与站外，再匿名，原始分项和估算备注只留给管理员', () => {
+    const rules = [{ users: ['Group', 'B', '其他（站外估算）'], showname: 'Group' }];
+    const raw = {
+        users: [
+            { name: 'Group', charged: 3, tokens: 55, images: 0, imageRequests: 0, requests: 1, cost: 30 },
+            { name: 'B', charged: 2, tokens: 7, images: 2, imageRequests: 1, requests: 3, cost: 20 },
+            { name: 'C', charged: 1, tokens: 9, images: 0, imageRequests: 0, requests: 5, cost: 10 }
+        ],
+        other: { charged: 7, tokens: 100, note: 'private outside detail', cost: 70 }
+    };
+    const before = structuredClone(raw);
+    const result = guestUsageReport(raw, rules, false);
+    assert.equal(result.other, null);
+    assert.equal(result.includesOutside, true);
+    assert.deepEqual(result.users, [
+        { name: 'Group', charged: 12, tokens: 162, images: 2, imageRequests: 1, requests: 4, cost: 120 },
+        raw.users[2]
+    ]);
+    const hidden = guestUsageReport(raw, rules, true);
+    assert.deepEqual(hidden.users.map(u => u.name), ['用户1', '用户2']);
+    assert.doesNotMatch(JSON.stringify(hidden), /Group|private outside detail|mergedFrom|userMerges/);
+    assert.deepEqual(raw, before);
+    const direct = guestUsageReport({ users: [], other: { tokens: 7, charged: null } }, rules, false);
+    assert.deepEqual(direct.users, [{ name: 'Group', tokens: 7 }]);
+    assert.equal(direct.other, null);
+    assert.deepEqual(guestUsageReport(raw, [], false), raw);
+});
 function meta(now, reset, pct = 50) {
     return {
         created_at: iso(start - 8 * day), generated_at: iso(now), observed_at: iso(now),

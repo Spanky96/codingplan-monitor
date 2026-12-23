@@ -991,13 +991,13 @@
     <div class="modal" style="width:480px">
       <div class="modal-header">
         <h3>用户合并展示</h3>
-        <button class="modal-close" onclick="closeModal('ruMergeOverlay')">&times;</button>
+        <button class="modal-close" onclick="closeRelayUserMerges()">&times;</button>
       </div>
       <div class="modal-body">
         <p style="font-size:12px;color:var(--text-mute);margin:0 0 10px;line-height:1.7">一行一条规则，格式 <code style="color:var(--accent)">显示名 = 用户A, 用户B, ...</code>。成员名须与明细表里的名字逐字一致，可包含「其他（站外估算）」。<br>清空全部内容并保存即可还原；配置保存后立即对所有查看者生效。</p>
-        <textarea id="ruMergeInput" rows="6" spellcheck="false" placeholder="仰一鸣 = 其他（站外估算）, 仰一鸣, 冯磊" style="width:100%;box-sizing:border-box;font-size:12px;font-family:'SF Mono','Fira Code',ui-monospace,monospace;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--glass-soft);color:var(--text);resize:vertical;transition:border-color .2s" onfocus="this.style.borderColor='var(--accent)'" onblur="this.style.borderColor='var(--line)'"></textarea>
+        <textarea id="ruMergeInput" rows="6" spellcheck="false" placeholder="合并组 = 其他（站外估算）, 用户A, 用户B" style="width:100%;box-sizing:border-box;font-size:12px;font-family:'SF Mono','Fira Code',ui-monospace,monospace;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--glass-soft);color:var(--text);resize:vertical;transition:border-color .2s" onfocus="this.style.borderColor='var(--accent)'" onblur="this.style.borderColor='var(--line)'"></textarea>
         <div class="form-actions" style="margin-top:14px">
-          <button class="detail-btn" onclick="closeModal('ruMergeOverlay')">取消</button>
+          <button class="detail-btn" onclick="closeRelayUserMerges()">取消</button>
           <button class="btn-primary" onclick="saveRelayUserMerges()">保存</button>
         </div>
       </div>
@@ -1041,7 +1041,7 @@
   <script src="js/app/platform-helpers.js?v=20261215-jimeng"></script>
   <script src="js/app/status.js?v=20261120-tooltip"></script>
   <script src="js/app/relay-subscriptions.js?v=20261219-fast"></script>
-  <script src="js/app/relay-user-usage.js?v=20261218d"></script>
+  <script src="js/app/relay-user-usage.js?v=20261223e"></script>
   <script src="js/app/relay-import.js?v=20261219-fast"></script>
   <script src="js/app/jimeng.js?v=20261215-jimeng-total"></script>
   <script src="js/app/cards.js?v=20261215-jimeng-credits"></script>

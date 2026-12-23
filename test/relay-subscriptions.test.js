@@ -627,11 +627,17 @@ test('user breakdown is LAN-only even for admins, allowlisted and rechecked afte
     const report = json(await app.request(detail(first) + '?cycle=month', guest));
     assert.equal(report.cycle, 'month');
     assert.deepEqual(report.users, [{ name: '用户1', cost: 8.5, charged: 1.7, tokens: 304, requests: 4, images: 2, imageRequests: 1 }]);
+    assert.ok(!Object.hasOwn(report, 'userMerges'));
+    const rules = [{ users: ['Test user'], showname: 'Hidden Alias' }];
+    json(await app.request(SUBSCRIPTIONS + '/user-merges/' + first.key, { method: 'PUT', body: { userMerges: rules } }));
+    const anonymous = await app.request(detail(first) + '?cycle=month&split=1', guest);
+    assert.doesNotMatch(anonymous.text, /Test user|Hidden Alias|mergedFrom|userMerges/);
+    assert.deepEqual(json(anonymous).users, report.users);
     assert.equal(json(await app.request(detail(first))).users[0].name, 'Test user');
     // 外网管理员可读分用户明细(full 隐私档下管理员不脱敏)
     const externalReport = json(await app.request(detail(first), externalAdmin));
     assert.equal(externalReport.users[0].name, 'Test user');
-    assert.deepEqual(externalReport.userMerges, []);
+    assert.deepEqual(externalReport.userMerges, rules);
     json(await app.request(detail(first) + '?period=12345', guest), 404);
     await app.request(SUBSCRIPTIONS + '/107', { method: 'PATCH', body: { isPublic: true } });
     waitForReport = true;
@@ -643,7 +649,7 @@ test('user breakdown is LAN-only even for admins, allowlisted and rechecked afte
     for (const file of await readdir(dir)) assertRedacted(await readFile(join(dir, file), 'utf8'));
 });
 
-test('user merge config is saved per opaque key, served with the report and validated', { timeout: TIMEOUT_MS }, async t => {
+test('only admins get merge rules and raw members, LAN visitors get the configured aggregate', { timeout: TIMEOUT_MS }, async t => {
     const relay = await fakeRelay(t, [account(106)], {
         batch: ({ account_ids }) => ({ usage: Object.fromEntries(account_ids.map(id => [id, validUsage()])) }),
         userSnapshot: async ({ ranges }) => {
@@ -653,7 +659,8 @@ test('user merge config is saved per opaque key, served with the report and vali
                 subscription_expires_at: new Date(now + 5 * 86400000),
                 seven_day: { resets_at: new Date(now + 2 * 86400000), used_percent: 40 },
                 results: ranges.map(() => [{ id: 5, name: 'Test user', account_id: 106, email: ACCOUNT_EMAIL,
-                    cost: 8.5, charged: 1.7, tokens: 304, requests: 4, imageRequests: 1, images: 2 }])
+                    cost: 8.5, charged: 1.7, tokens: 304, requests: 4, imageRequests: 1, images: 2 },
+                    { id: 8, name: 'Second member', cost: 2.5, charged: 0.3, tokens: 196, requests: 6, imageRequests: 2, images: 4 }])
             };
         }
     });
@@ -662,9 +669,22 @@ test('user merge config is saved per opaque key, served with the report and vali
     await select(app, 106, true);
     const [item] = json(await app.request(USAGE)).items;
     const detail = SUBSCRIPTIONS + '/' + item.key + '/user-usage';
-    const merges = [{ users: ['Test user', '其他（站外估算）'], showname: '合并展示' }];
+    const merges = [{ users: ['Test user', 'Second member', '其他（站外估算）'], showname: '合并展示' }];
     assert.deepEqual(json(await app.request(`${SUBSCRIPTIONS}/user-merges/${item.key}`, { method: 'PUT', body: { userMerges: merges } })), { success: true });
     assert.deepEqual(json(await app.request(detail)).userMerges, merges);
+    const guest = { admin: false };
+    for (const query of ['', '?cycle=month&split=1&admin=1', '?cycle=seven_day&raw=1']) {
+        const response = await app.request(detail + query, guest);
+        assert.match(response.cache, /no-store/);
+        assert.doesNotMatch(response.text, /userMerges|mergedFrom|Test user|Second member/);
+        assert.deepEqual(json(response).users, [
+            { name: '合并展示', cost: 11, charged: 2, tokens: 500, requests: 10, imageRequests: 3, images: 6 }
+        ]);
+    }
+    assert.equal(json(await app.request(detail)).users.length, 2);
+    json(await app.request(detail, { admin: false, password: 'invalid' }), 401);
+    json(await app.request(SUBSCRIPTIONS + '/user-merges/' + item.key,
+        { admin: false, method: 'PUT', body: { userMerges: null } }), 401);
     const stored = JSON.parse(await readFile(join(dir, 'accounts.json.relay-subscriptions.json'), 'utf8'));
     assert.deepEqual(stored.items[0].userMerges, merges);
     // 非法结构被拒;空数组与 null 都表示清空
@@ -674,6 +694,7 @@ test('user merge config is saved per opaque key, served with the report and vali
     json(await app.request(`${SUBSCRIPTIONS}/user-merges/relay-00000000-0000-0000-0000-000000000000`, { method: 'PUT', body: { userMerges: null } }), 404);
     assert.deepEqual(json(await app.request(`${SUBSCRIPTIONS}/user-merges/${item.key}`, { method: 'PUT', body: { userMerges: [] } })), { success: true });
     assert.deepEqual(json(await app.request(detail)).userMerges, []);
+    assert.equal(json(await app.request(detail, guest)).users.length, 2);
     assert.equal((await readFile(join(dir, 'accounts.json.relay-subscriptions.json'), 'utf8')).includes('userMerges'), false);
 });
 
