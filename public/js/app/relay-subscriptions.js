@@ -340,6 +340,24 @@ function relayDate(value) {
   return value && Number.isFinite(new Date(value).getTime()) ? formatTime(value) : '';
 }
 
+function relayOpenAIWeek(windowData) {
+  var day = windowData.today, now = Date.now(), offset = 8 * 3600000;
+  var midnight = Math.floor((now + offset) / 86400000) * 86400000 - offset;
+  if (!day || !Number.isFinite(day.since) || day.since < midnight || day.since > now
+    || day.to !== Math.min(100, windowData.usedPercent) || !Number.isFinite(day.from) || day.from < 0 || day.from > day.to
+    || !['midnight', 'reset', 'sample'].includes(day.source)) return null;
+  var time = new Date(day.since + offset).toISOString().slice(11, 16);
+  var partial = day.source === 'sample';
+  var label = partial ? time + ' 起' : day.source === 'reset' ? '重置后' : '今日';
+  var delta = +((day.to - day.from).toFixed(2));
+  var change = label + '新增 ' + delta + ' 个百分点（' + day.from + '% → ' + day.to + '%）。';
+  return {
+    from: day.from, to: day.to, partial: partial, label: label + ' +' + delta + '%',
+    change: change,
+    tip: change + (partial ? '缺少零点读数，无法区分此前用量。' : day.from > 0 ? '斜纹为今日之前累计，实色为今日新增。' : '')
+  };
+}
+
 function relayWindowReading(windowData, platform) {
   var key = windowData.key, resetMs = relayWindowReset(windowData);
   var label = Object.hasOwn(RELAY_WINDOW_LABELS, key) ? RELAY_WINDOW_LABELS[key] : key;
@@ -354,11 +372,11 @@ function relayWindowReading(windowData, platform) {
   var requests = !past && !invalidUntimed && Number.isSafeInteger(windowData.usedRequests) && windowData.usedRequests >= 0
     ? '调用 ' + windowData.usedRequests + (Number.isSafeInteger(windowData.limitRequests) && windowData.limitRequests > 0 ? ' / ' + windowData.limitRequests : '') : '';
   var reset = relayDate(windowData.resetsAt);
-  // today = 7 天窗口的今日增量(与 MiniMax 周窗口同一套读数与文案:斜纹=今日之前累计)
   return {
     label: label,
     pct: pct, requests: requests, reset: reset ? (past ? '已到重置时间 ' : '重置 ') + reset : '',
-    today: past || pct === null ? null : windowsContractDay(windowData)
+    today: past || pct === null ? null : platform === 'openai' && key === 'seven_day'
+      ? relayOpenAIWeek(windowData) : windowsContractDay(windowData)
   };
 }
 
@@ -395,15 +413,18 @@ function relayQuotaHTML(item, isList) {
     var theoPct = relayWindowWaterline(windowData);
     var today = reading.today;
     if (isList) {
-      var ringTitle = [reading.label, value, reading.requests, reading.reset].filter(Boolean).join(' · ')
-        + (today ? ' · ' + today.label + ' · ' + today.tip : '');
-      return renderRing({ ...reading, exactPercent: true, segments: RELAY_BAR_SEGMENTS, theoPct: theoPct, today: today,
+      var ringTitle = [reading.label, value, reading.requests, reading.reset].filter(Boolean).join(' · ');
+      if (today) ringTitle += ' · ' + (today.change || today.label + ' · ' + today.tip);
+      return renderRing({ ...reading, exactPercent: true, segments: RELAY_BAR_SEGMENTS, theoPct: theoPct, today: today?.partial ? null : today,
         title: ringTitle, caption: reading.reset, value: reading.requests });
     }
+    if (today?.change) value = '<small style="color:var(--text-soft);font-weight:500">' + esc(today.label) + '</small> · ' + value;
+    // 日间才开始观测时，仅显示增量提示，不把首次观测的全部用量画成昨天的斜纹。
+    var barDay = today?.partial ? { ...today, from: 0 } : today;
     var caption = [reading.reset, reading.requests].filter(Boolean).join(' · ');
     var tension = theoPct >= 0 ? renderUsageTension(reading.pct, theoPct) : '';
     return '<div class="limit-row"><div class="limit-label"><span class="limit-name">' + esc(reading.label)
-      + '</span><span class="limit-value">' + value + '</span></div>' + renderSegmentedUsageBar(reading.pct, RELAY_BAR_SEGMENTS, { theoPct: theoPct, today: today, charge: true })
+      + '</span><span class="limit-value">' + value + '</span></div>' + renderSegmentedUsageBar(reading.pct, RELAY_BAR_SEGMENTS, { theoPct: theoPct, today: barDay, charge: !today?.partial })
       + tension + (caption ? '<div class="relay-quota-caption">' + esc(caption) + '</div>' : '') + '</div>';
   }
   var extra = windows.filter(function(windowData) { return RELAY_PRIMARY_WINDOWS.indexOf(windowData.key) < 0; }).map(function(windowData) {

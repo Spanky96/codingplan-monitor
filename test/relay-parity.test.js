@@ -324,11 +324,12 @@ test('a registered OpenAI Pro plan has no five-hour window and reads as unlimite
     assert.equal(guestPro.planType, undefined);
 });
 
-test('the seven-day window carries today’s increment from an in-memory baseline', { timeout: TIMEOUT }, async t => {
+test('the seven-day window keeps the day baseline across a restart and starts fresh after a reset or a long gap', { timeout: TIMEOUT }, async t => {
     let weekly = 30, reset = new Date(NOW + 3 * 86_400_000).toISOString();
     const relay = await relayFor(t, accountsHandler({ detail: id => account(id), batch: ids => Object.fromEntries(ids.map(id => [id,
         { five_hour: { utilization: 0, resets_at: NEXT_WEEK }, seven_day: { utilization: weekly, resets_at: reset } }])) }));
-    const app = await appFor(t, await directory(t), relay.url);
+    const dir = await directory(t);
+    let app = await appFor(t, dir, relay.url);
     const [item] = await warmUsage(app, [801]);
     const today = async () => json(await app.request(USAGE)).items.find(row => row.key === item.key)
         .windows.find(window => window.key === 'seven_day').today;
@@ -338,10 +339,14 @@ test('the seven-day window carries today’s increment from an in-memory baselin
     assert.deepEqual(await today(), { from: 30, to: 30, since: NOW, source: 'sample' }, 'a cached read keeps the baseline');
     await app.setTime(NOW + 61_000);
     assert.deepEqual(await today(), { from: 30, to: 45, since: NOW, source: 'sample' });
+    await app.stop();
+    app = await appFor(t, dir, relay.url);
+    await app.setTime(NOW + 90_000);
+    assert.deepEqual(await today(), { from: 30, to: 45, since: NOW, source: 'sample' });
     // 新周期在今日开始:今日增量从 0 计
     weekly = 5;
     reset = new Date(NOW + 61_000 + 7 * 86_400_000 - 600_000).toISOString();
-    await app.setTime(NOW + 122_000);
+    await app.setTime(NOW + 152_000);
     assert.deepEqual(await today(), { from: 0, to: 5, since: NOW + 61_000 - 600_000, source: 'reset' });
     // 跨天:按新一天的首个观测重建基线
     weekly = 12;

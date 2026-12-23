@@ -8,6 +8,7 @@ const vm = require('node:vm');
 
 const base = '/api/relay/subscriptions';
 const start = Date.parse('2026-12-01T12:00:00.000Z');
+const midnight = Date.parse('2026-12-01T00:00:00+08:00');
 const soon = '2026-12-01T12:00:10.000Z';
 const tomorrow = '2026-12-02T00:00:00.000Z';
 const sample = (key, windows, extra = {}) => ({
@@ -353,7 +354,7 @@ test('an OpenAI Pro subscription shows the five-hour window as unlimited in card
 test('both relay windows carry a reset-based waterline and the weekly bar marks today’s increment', async () => {
     const fiveHourReset = new Date(start + 4 * 3600000).toISOString();
     const item = sample('r_one', [window('five_hour', 40, fiveHourReset), window('seven_day', 45, tomorrow,
-        { today: { from: 25, to: 45, since: start - 3600000, source: 'sample' } })]);
+        { today: { from: 25, to: 45, since: midnight, source: 'midnight' } })]);
     const { ui, html } = harness({ subscriptions: [item] });
     await turn();
     const block = card(html, item.key);
@@ -366,21 +367,57 @@ test('both relay windows carry a reset-based waterline and the weekly bar marks 
     const weekRow = block.slice(block.indexOf('7 天'));
     // 分段条内按段计算:0–20% 整段斜纹,20–40% 段内 25% 斜纹 + 75% 今日实色,40–60% 段全部今日
     assert.match(weekRow, /<i class="seg-past" style="left:0;width:100%"><\/i><\/div><div class="seg"><div class="seg-fill fill-green" style="width:100%"><\/div><i class="seg-past" style="left:0;width:25%"><\/i><i class="seg-charge" style="left:25%;width:75%"><\/i><\/div><div class="seg"><div class="seg-fill fill-green" style="width:25%"><\/div><i class="seg-charge" style="left:0%;width:25%"><\/i>/);
-    assert.match(weekRow, /今日 19:00 起 \+1 格：25% → 45%。斜纹为今日之前累计。/);
+    assert.match(weekRow, /今日新增 20 个百分点.*25% → 45%.*斜纹/);
     ui.setViewMode('list');
     const list = card(html, item.key);
     assert.equal((list.match(/class="ring-theo"/g) || []).length, 2);
     assert.match(list, /class="ring-day"[^>]*stroke-dasharray="20 80" stroke-dashoffset="-25"/);
-    assert.match(list, /斜纹为今日之前累计/);
+    assert.match(list, /今日新增 20 个百分点/);
 });
 
-test('an incomplete today baseline never draws stripes', async () => {
-    const broken = [undefined, { from: 30, to: 60, since: 'bad', source: 'sample' }, { from: 50, to: 45, since: start, source: 'sample' }];
-    const item = sample('r_one', broken.map((today, i) => window('seven_day', 45, tomorrow, { today })).concat([window('five_hour', 10)]));
-    const { html } = harness({ subscriptions: [item] });
+test('OpenAI weekly quota shows 53% striped and today’s 17% solid across two segments', async () => {
+    const item = sample('r_pro', [{ key: 'five_hour', unlimited: true }, window('seven_day', 70, tomorrow,
+        { today: { from: 53, to: 70, since: midnight, source: 'midnight' } })]);
+    const { ui, html, advance } = harness({ subscriptions: [item] });
     await turn();
-    assert.equal((card(html, item.key).match(/class="seg-past"/g) || []).length, 0);
-    assert.doesNotMatch(card(html, item.key), /斜纹/);
+    const block = card(html, item.key);
+    assert.match(block, /今日 \+17%.*已用 70%/);
+    assert.match(block, /今日新增 17 个百分点.*53% → 70%/);
+    assert.deepEqual(Array.from(block.matchAll(/class="seg-past" style="left:0;width:(\d+)%"/g), m => +m[1]), [100, 100, 65]);
+    assert.deepEqual(Array.from(block.matchAll(/class="seg-charge" style="left:(\d+)%;width:(\d+)%"/g), m => [+m[1], +m[2]]), [[65, 35], [0, 50]]);
+    ui.setViewMode('list');
+    assert.match(card(html, item.key), /今日新增 17 个百分点.*ring-day[^>]*stroke-dasharray="17 83" stroke-dashoffset="-53"/);
+    advance(midnight + 86400000);
+    assert.doesNotMatch(ui.relayQuotaHTML(item, false), /seg-past|今日新增|今日 \+/);
+    assert.doesNotMatch(ui.relayQuotaHTML(item, true), /ring-day|今日新增/);
+});
+
+test('an OpenAI sample taken after midnight cannot identify yesterday’s total', async () => {
+    const { ui } = harness();
+    await turn();
+    const item = sample('r_one', [window('seven_day', 70, tomorrow,
+        { today: { from: 68, to: 70, since: start - 3600000, source: 'sample' } })]);
+    const block = ui.relayQuotaHTML(item, false), list = ui.relayQuotaHTML(item, true);
+    assert.match(block, /19:00 起 \+2%.*已用 70%/);
+    assert.match(list, /19:00 起新增 2 个百分点/);
+    assert.doesNotMatch(block + list, /seg-past|ring-day|今日新增|今日 \+|斜纹/);
+    item.windows[0].today = { from: 70, to: 70, since: start, source: 'sample' };
+    assert.doesNotMatch(ui.relayQuotaHTML(item, false), /seg-past|今日 \+0%/);
+    item.windows[0].today = { from: 0, to: 70, since: start - 3600000, source: 'reset' };
+    const reset = ui.relayQuotaHTML(item, false);
+    assert.match(reset, /重置后 \+70%.*已用 70%/);
+    assert.doesNotMatch(reset, /seg-past/);
+});
+
+test('an incomplete or mismatched today baseline never draws stripes', async () => {
+    const broken = [undefined, { from: 30, to: 45, since: 'bad', source: 'sample' }, { from: 50, to: 45, since: start, source: 'sample' },
+        { from: 25, to: 40, since: midnight, source: 'midnight' }, { from: 20, to: 45, since: midnight - 1, source: 'midnight' }];
+    const { ui } = harness();
+    await turn();
+    for (const today of broken) {
+        const item = sample('r_one', [window('seven_day', 45, tomorrow, { today })]);
+        assert.doesNotMatch(ui.relayQuotaHTML(item, false), /seg-past|斜纹|今日 \+/);
+    }
 });
 
 test('the relay weight badge opens a config dialog that saves by opaque key and refreshes the badge', async () => {

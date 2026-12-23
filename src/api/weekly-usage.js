@@ -83,13 +83,17 @@ function startMidnightSampling() {
             }
         }));
     }
+    scheduleMidnight(sampleAll);
+}
+
+function scheduleMidnight(sample) {
     const schedule = () => {
         const now = Date.now(), midnight = beijingMidnight(now) + DAY;
         setTimeout(() => {
             schedule();
-            sampleAll().catch(() => {}); // Subsequent successful reads record their actual baseline time.
+            sample().catch(() => {}); // Subsequent successful reads record their actual baseline time.
         }, midnight - now).unref();
     };
     schedule();
 }
-module.exports = { observeWeeklyUsage, observeWindowsDayUsage, withWindowToday, startMidnightSampling };
+module.exports = { observeWeeklyUsage, observeWindowsDayUsage, withWindowToday, startMidnightSampling, scheduleMidnight };

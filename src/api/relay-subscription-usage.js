@@ -1,14 +1,13 @@
 'use strict';
 
 const { quotaWindows } = require('./relay-subscription-data');
+const { createRelayDayStore } = require('./relay-subscription-day');
 const { beijingMidnight } = require('../lib/util');
 const { PAGE_SIZE, REQUEST_TIMEOUT_MS } = require('./relay-subscription-client');
 const CACHE_TTL_MS = 60_000;
 const MAX_SPLIT_RETRIES = 16;
 const REFRESH_COOLDOWN_MS = 10_000;
 const UNTIMED_WINDOW_MAX_AGE_MS = 15 * 60_000;
-const SEVEN_DAY_MS = 7 * 86_400_000;
-const DAY_MS = 86_400_000;
 
 function unavailable(reason) {
     return { state: 'unavailable', reason, windows: [], fetchedAt: null };
@@ -46,37 +45,12 @@ function mergeReading(next, previous, now) {
     return { ...previous, windows, state: 'stale', reason: next.reason };
 }
 
-// 7 天窗口的「今日增量」基线,口径与智谱 weekly-usage 相同:斜纹=今日之前累计,
-// 实色=今日起增量。仅在内存记录(重启后按首次观测重播 sample 基线)。
-function nextDayBaseline(previous, reading, now) {
-    const day = beijingMidnight(now);
-    const current = (reading.windows || []).find(window => window.key === 'seven_day'
-        && Number.isFinite(window.usedPercent) && window.usedPercent >= 0 && typeof window.resetsAt === 'string');
-    const reset = current ? Date.parse(current.resetsAt) : NaN;
-    if (!Number.isFinite(reset)) return null;
-    const used = Math.min(100, current.usedPercent);
-    const old = previous && previous.day === day ? previous : null;
-    if (old && now < old.at) return previous;
-    const sameWindow = old && Math.abs(old.reset - reset) < 60_000;
-    const start = reset - SEVEN_DAY_MS;
-    if (old && sameWindow && used >= old.used) return { ...old, day, at: now, used };
-    if (start >= day && start <= now && !(sameWindow && used < old?.used)) {
-        return { day, at: now, reset, used, from: 0, since: start, source: 'reset' };
-    }
-    const midnight = now - day < 5 * 60_000;
-    return { day, at: now, reset, used, from: used, since: now, source: midnight ? 'midnight' : 'sample' };
-}
-
-function attachDayReading(reading, baseline) {
-    if (!baseline || !reading?.windows?.some(window => window.key === 'seven_day')) return reading;
-    const today = { from: baseline.from, to: Math.min(100, baseline.used), since: baseline.since, source: baseline.source };
-    return { ...reading, windows: reading.windows.map(window => window.key === 'seven_day' ? { ...window, today } : window) };
-}
-
 function projectReading(reading, now) {
     const { observedAt: _, ...result } = reading;
+    const day = beijingMidnight(now);
     const windows = reading.windows.map(({ key, resetsAt, checkedAt, observedAt, ...values }) => {
         const expired = resetsAt ? Date.parse(resetsAt) <= now : now - checkedAt >= UNTIMED_WINDOW_MAX_AGE_MS;
+        if (values.today?.since < day) delete values.today;
         return expired ? { key, resetsAt, expired: true } : { key, resetsAt, ...values, ...(observedAt != null && { observedAt }) };
     });
     return { ...result, windows, state: windows.some(window => window.expired) ? 'stale' : reading.state };
@@ -84,6 +58,7 @@ function projectReading(reading, now) {
 
 function shouldRead(entry, now, force) {
     if (!entry) return true;
+    if (entry.checkedAt < beijingMidnight(now)) return true;
     const elapsed = now - entry.checkedAt;
     if ((entry.forced || entry.failed) && elapsed < REFRESH_COOLDOWN_MS) return false;
     return force || elapsed >= CACHE_TTL_MS || entry.reading.windows.some(window => {
@@ -96,7 +71,8 @@ function failed(reason) {
     return { state: 'error', reason, windows: [], fetchedAt: null };
 }
 
-function createSubscriptionUsage(client) {
+function createSubscriptionUsage(client, dayFile) {
+    const days = createRelayDayStore(dayFile);
     const cache = new Map();
     const pending = new Map();
 
@@ -134,15 +110,15 @@ function createSubscriptionUsage(client) {
                 const now = Date.now();
                 const entry = cache.get(row.key);
                 const reading = mergeReading(next, entry?.reading, now);
-                const baseline = nextDayBaseline(entry?.baselines?.seven_day, reading, now);
-                const baselines = { ...(entry?.baselines || {}), ...(baseline && { seven_day: baseline }) };
-                const withToday = attachDayReading(reading, baseline);
                 // A removal during the request must not repopulate the cache.
                 if (pending.get(row.key) === promise) {
-                    cache.set(row.key, { reading: withToday, checkedAt: now, forced: manual, failed: next.state !== 'ok', baselines });
+                    // 只用本次返回的有效周读数更新日界，失败或局部响应保留已有分段。
+                    const today = days.observe(row.key, next.windows, now);
+                    if (today) reading.windows.find(w => w.key === 'seven_day').today = today;
+                    cache.set(row.key, { reading, checkedAt: now, forced: manual, failed: next.state !== 'ok' });
                     pending.delete(row.key);
                 }
-                return withToday;
+                return reading;
             });
             pending.set(row.key, promise);
             return promise;
@@ -185,6 +161,7 @@ function createSubscriptionUsage(client) {
     function remove(key) {
         pending.delete(key);
         cache.delete(key);
+        days.remove(key);
     }
 
     return { get, peek, refresh, remove };

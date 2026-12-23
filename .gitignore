@@ -1,6 +1,8 @@
 node_modules/
 accounts.json
 *.relay-subscriptions.json
+*.relay-day.json
+*.relay-day.json.*.tmp
 *.user-usage.json
 *.user-usage.json.*.tmp
 *.relay-subscriptions.json.*.tmp

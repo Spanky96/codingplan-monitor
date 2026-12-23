@@ -9,6 +9,7 @@ const { isId, isSubscriptionKey, registeredPlanLabel, OPENAI_PLAN_LABELS, hasUnl
 const { createSubscriptionStore } = require('../relay-subscription-store');
 const { createRelaySubscriptionClient, RelayRequestError, PAGE_SIZE } = require('../relay-subscription-client');
 const { createSubscriptionUsage } = require('../relay-subscription-usage');
+const { scheduleMidnight } = require('../weekly-usage');
 const { createSubscriptionTelemetry } = require('../relay-subscription-telemetry');
 const { createUserUsage, reader, isLan, inScope, CYCLES, guestUsageReport } = require('../relay-user-usage');
 
@@ -319,9 +320,11 @@ module.exports = function registerRelaySubscriptions(app) {
     const store = createSubscriptionStore(config.accountsFile, config.sub2apiAccountsUrl);
     const client = createRelaySubscriptionClient(config.sub2apiAccountsUrl, config.sub2apiAdminApiKey,
         { allowLoopback: config.nodeEnv === 'test' });
-    const usage = createSubscriptionUsage(client);
+    const usage = createSubscriptionUsage(client, config.accountsFile + '.relay-day.json');
     registerManager(app, store, client, usage);
     if (!config.relaySubscriptionUsageEnabled) return;
+    // 即使没人打开看板也在北京时间零点读取中转站快照，沿用批量查询及并发去重。
+    scheduleMidnight(async () => usage.get(store.list(), true));
     let details;
     if (config.relayUserUsageIds.length && config.relaySnapshotToken) {
         details = createUserUsage({
