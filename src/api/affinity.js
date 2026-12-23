@@ -9,6 +9,7 @@ var { isDeepStrictEqual } = require('util');
 var config = require('../config');
 var { httpGetJSON } = require('../lib/http');
 var { readAccounts } = require('./accounts');
+var { fetchTodayUsage, todayUsageOf } = require('./affinity-usage');
 var { riskTier, weeklyPace } = require('../scheduler/adaptation');
 var { windowsOf } = require('../scheduler/planner');
 var { read: readSchedulerState } = require('../scheduler/store');
@@ -671,15 +672,15 @@ function start() {
     status.nextRunAt = Date.now() + 45000;
 }
 
-function affinityAccounts() {
+function affinityAccounts(accounts = readAccounts()) {
     const config = readSchedulerState().config;
     // 保留下标以便与官方用量缓存一一对应。
-    return readAccounts().map(a => a && isSubscription(a, config) ? a : null);
+    return accounts.map(a => a && isSubscription(a, config) ? a : null);
 }
 
-function overview() {
+function overview(accounts = affinityAccounts()) {
     var state = readState();
-    var targets = targetAccounts(affinityAccounts(), Date.now(), quotaPacedNames());
+    var targets = targetAccounts(accounts, Date.now(), quotaPacedNames());
     const saved = new Map((state.current?.targets || []).map(t => [t.name, t]));
     targets = targets.map(t => saved.has(t.name) ? { ...saved.get(t.name), ...t,
         cohortLimit: t.quotaPaced ? 0 : saved.get(t.name).cohortLimit } : t);
@@ -779,18 +780,21 @@ function refreshVisitorUsage(view, snapshot) {
 }
 
 async function liveOverview() {
-    var view = { ...overview(), usageUpdatedAt: 0, todayPriority: null, todayPriorityError: '' };
-    await Promise.all([
+    const allAccounts = readAccounts();
+    const accounts = affinityAccounts(allAccounts);
+    var view = { ...overview(accounts), usageUpdatedAt: 0, todayUsage: null, todayPriority: null, todayPriorityError: '' };
+    const [daily] = await Promise.all([
+        view.current?.bindings && fetchTodayUsage().catch(() => null),
         view.relayConfigured && todayRule().then(rule => { view.todayPriority = rule; },
             err => { view.todayPriorityError = err.message; }),
         view.current?.bindings && (async () => {
-            const accounts = affinityAccounts();
             const snapshot = await fetchIpUsageSnapshot(3500, accounts).catch(() => null);
             const waterlines = await collectWaterlines(accounts, true);
             view.targets = profiles(targetAccounts(accounts, Date.now(), quotaPacedNames()), waterlines, maxCohort, switchMarginPP);
             if (snapshot) refreshVisitorUsage(view, snapshot);
         })()
     ]);
+    if (daily) view.todayUsage = todayUsageOf(daily, view, allAccounts.map(a => a?.name));
     return view;
 }
 

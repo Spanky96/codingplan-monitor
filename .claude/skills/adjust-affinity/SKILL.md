@@ -20,12 +20,18 @@ ssh lwai-dev 'docker exec -i codingplan-monitor node' <<'JS'
   if (!r.ok) throw Error("HTTP " + r.status);
   const v = await r.json(), c = v.current;
   console.log(c?.summary, {employeeUsage:c?.employeeUsage, usageUpdatedAt:v.usageUpdatedAt,
+    todayUsageAt:v.todayUsage?.generatedAt,
     todayPriority:v.todayPriority, lastRunAt:v.lastRunAt, lastError:v.lastError, switchCheck:v.switchCheck});
   for (const t of v.targets) {
     const people = (c?.details || []).filter(d => d.account === t.name);
     console.log(t.name, people.length, "/", t.cohortLimit, "并发", t.concurrency, "周偏差", t.aheadPct,
       "主用户", people.filter(p=>p.highUsage).length, "固定", people.filter(p=>p.role==="pinned").length,
-      "今日", people.reduce((n,p)=>n+p.todayTokens,0));
+      "账号今日实际", v.todayUsage?.accounts[t.name] ?? "不可用");
+    for (const p of people) {
+      const usage = v.todayUsage?.visitors[p.key || p.ip];
+      console.log(p.key?.startsWith("user:") ? p.key : "IP 访客", "本账号 / 今日总量",
+        usage ? (usage.byAccount[t.name] ?? 0) + " / " + usage.total : "不可用");
+    }
   }
 })();
 JS
@@ -34,7 +40,8 @@ JS
 2. 监控卡片 `15|3` 表示匹配渠道的当前并发和配置容量。并发由中转站抢槽限制，和每组绑定人数分开。先核对中转站版本、今日优先、在途旧请求、托管计划和实际下发的并发。上限下调后在途流自然结束。不能把中转站配置值当作官方公告值。未托管账号也参与亲和，并发取实际中转渠道。
 3. 查看 `current.employeeUsage`。员工快照来自 `/api/ip-usage-snapshot?by_user=1&account_ids=…`，按智谱个人订阅渠道筛选。只有 `employee_usage=true` 才能使用每个出口的全量用户，旧版截取前 8 人，按原 IP 模式兼容。已迁移后遇到快照降级或缺失渠道范围，保留上次方案。统计 input + output，不计缓存。
 4. 核对同出口是否多人、同一员工是否跨 IP。员工主键为 `key=user:123`，`ip` 仅显示最近地址，`ips` 为合并的出口。限定公司网段时只推送 `user:123@10.0.0.1` 等命中的精确地址。旧 IP 固定覆盖整个出口，解除后恢复按人分组。多人共用同一个中转用户 ID 仍只算一人。
-5. 汇报各组已绑人数 / 自动名额、主用户、固定、备选、今日与日均用量、超水位及未绑定原因。看板默认「今日活跃」。组用量统计员工需求，临时分流后会和实际账号消耗不同。保存位置为 `data/affinity-state.json`，含 `current`、`pins`、`switches` 和最近 50 次 `history`。
+5. 看板默认「今日活跃」。汇报实际用量请用 `todayUsage`，按北京时间零点切日，含缓存读写。账号卡片取 `accounts[账号名]`，员工行取 `visitors[员工键]` 的 `byAccount[账号名] / total`。分母与今日 Token 榜一样含其他平台和外部资源。旧 IP 行只统计本出口站内用量。换组和分流不迁移历史消耗，不能把当前组员全天量相加当作账号用量。快照为 null 时检查中转站版本、内网连通和快照令牌。比较榜单时先刷新两边并核对时间。
+6. 分配分析另看各组已绑人数 / 自动名额、主用户、固定、备选、超水位及未绑定原因。`current` 里的 `todayTokens` 和 `dailyTokens` 是调度用的输入输出量。分组状态保存于 `data/affinity-state.json`，含 `current`、`pins`、`switches` 和最近 50 次 `history`。
 
 ## 分配与切换
 
@@ -48,7 +55,7 @@ JS
 1. 管理员 `POST /api/affinity/recompute` 全面重算并推送。`POST /api/affinity/switch-check` 立即巡检。两者共用写队列，确认回执后提交本地状态。
 2. `POST /api/affinity/pin` 传 `{"key":"user:123","account":"目标账号全名"}`，解除固定传 `account: null`。用页面返回的员工键，不用出口 IP 代替员工。旧 IP 固定仍支持 `{"ip":"10.0.0.1","account":null}`。遇到 `requiresRiskConfirmation` 先核对风险。失效固定见 `droppedPins`。
 3. 自动编组硬上限 `AFFINITY_MAX_COHORT=5`，主用户 Token 门槛 `AFFINITY_HIGH_DAILY_TOKENS=20000`，备选数 `AFFINITY_FALLBACKS=2`，切换阈值 `AFFINITY_SWITCH_MARGIN_PP=10`，巡检 `AFFINITY_SWITCH_CHECK_MINUTES=60`，重排 `AFFINITY_REBALANCE_HOURS=24`。窗口、活跃度和网段配置见 `.env.example`。调整请求并发请用智能调度或未托管账号的中转站并发设置。
-4. 改动先写测试，监控端执行 `npm test` 和 `node scripts/verify-affinity-ui.js`，中转站 backend 执行 `go test -tags=unit ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository -run 'Affinity|IPUsageSnapshot|StickyWriteback|TodayPriority'`。分别提交，涉及上线先说明影响，先中转站后监控端。
+4. 改动先写测试，监控端执行 `npm test` 和 `node scripts/verify-affinity-ui.js`，中转站 backend 执行 `go test -tags=unit ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository -run 'Affinity|IPUsageSnapshot|StickyWriteback|TodayPriority|AccountTokenSnapshot|AccountUserTokens|AccountUserUsageSnapshot|UsageSnapshot'`。分别提交，涉及上线先说明影响，先中转站后监控端。
 
 ## 部署(生产 = lwai-dev,本机严禁 docker)
 
