@@ -9,7 +9,12 @@ const express = require('express');
 const puppeteer = require('puppeteer-core');
 
 const targets = '南星 青岚 林溪 远川 月白 浅秋 晴"雨"&安 暮云 江枫 白露 清泉 若水 江屿 观澜'
-  .split(' ').map((label, i) => ({ name: `glm${i + 1}-${label}`, tier: i < 5 ? 'clean' : i < 7 ? 'watch' : 'calm' }));
+  .split(' ').map((label, i) => ({ name: `glm${i + 1}-${label}`, tier: i < 5 ? 'clean' : i < 7 ? 'watch' : 'calm',
+    cohortLimit: i === 12 ? 0 : i < 6 ? 5 : 4, concurrency: i === 12 ? 1 : 3,
+    weeklyUsed: 39.8, shortUsed: 5 + i, aheadPct: i % 2 ? -7.37 : 11.54, quotaPaced: i === 12 }));
+delete targets[13].cohortLimit;
+delete targets[13].aheadPct;
+delete targets[13].concurrency;
 const names = '周南 林知秋 顾若婷 沈之舟 邵然 江夏 唐月 陈沐 宋景 夏然 何悦 韩星 徐墨 赵予 秦朗 谢清 叶初 方可 余海 周琪 江睿 徐雨 贺舟 张旭 郝雪 林柏 田天 朱淼 马辰 赵鹏 陈海雨 王时 何小满 宋南 乔明 江白 刘月 方泽 苏禾 高风'
   .split(' ');
 const details = [5, 4, 5, 5, 4, 5, 3, 3, 3, 2, 2, 1, 1, 0].flatMap((n, i) =>
@@ -20,6 +25,10 @@ const details = [5, 4, 5, 5, 4, 5, 3, 3, 3, 2, 2, 1, 1, 0].flatMap((n, i) =>
       role: i === 3 || (i === 1 && highUsage) || (i % 2 && j === 2) ? 'pinned' : highUsage ? 'high' : 'low' };
   })).map((v, i) => ({ ...v, ip: `192.0.2.${i + 1}`, requests: 1500 - i * 23,
     label: i === 2 ? 'research-team@example.test' : i === 37 ? '秦<乐> & "明"' : names[i] || `user${i}@example.test` }));
+// 两名员工共用同一出口，其中一人也在其他地址登录。保留其余旧格式 IP 绑定。
+Object.assign(details[2], { key: 'user:123', ips: [details[2].ip, '203.0.113.123'], fallbacks: [targets[1].name] });
+Object.assign(details[3], { key: 'user:124', ip: details[2].ip });
+Object.assign(details.at(-1), { role: 'pinned' });
 const unassigned = ['编组已满', '非公司网段', '访问次数过少', '访客未满一天'].map((reason, i) =>
   ({ reason, eligible: i === 0, manualEligible: i >= 2, label: `访客${i + 1}`, ip: `198.51.100.${i + 1}`,
     dailyTokens: 5200, todayTokens: i === 3 ? 100 : 0, requests: 10 }));
@@ -41,7 +50,8 @@ async function verify() {
     if (req.method === 'GET') return res.json({
       success: true, relayConfigured: true, autoEnabled: true, intervalHours: 24, targets,
       todayPriority, todayPriorityError, usageUpdatedAt: Date.now(),
-      config: { maxCohort: 5, windowDays: 7, highDailyTokens: 20000, minVisits: 5, companyPrefixes: [] },
+      config: { maxCohort: 5, windowDays: 7, highDailyTokens: 20000, minVisits: 5, companyPrefixes: [],
+        fallbacks: 2, switchMarginPP: 10, switchCheckMinutes: 60 },
       current: { details, unassigned, summary }, lastRunAt: Date.now(), lastPushedAt: Date.now(), nextRunAt: Date.now() + 86400000,
       history: [{ at: Date.now(), note: '完成自动分配', summary }]
     });
@@ -55,7 +65,7 @@ async function verify() {
       todayPriority = req.body.account ? { account: req.body.account, expiresAt: Date.now() + 3600000 } : null;
     }
     if (req.path === '/affinity/pin') {
-      const v = details.find(v => v.ip === req.body.ip);
+      const v = details.find(v => (v.key || v.ip) === (req.body.key || req.body.ip));
       if (!v) return res.sendStatus(400);
       v.account = req.body.account || targets[0].name;
       v.role = req.body.account ? 'pinned' : 'low';
@@ -80,11 +90,13 @@ async function verify() {
       await page.waitForSelector('#affinityBtn', { visible: true });
       await click('#affinityBtn');
       await page.waitForSelector('.af-person', { visible: true });
+      assert.equal(await page.$eval('[data-tab=today]', el => el.getAttribute('aria-pressed')), 'true');
+      await click('[data-tab=all]');
       await page.evaluate(() => Promise.all(document.querySelector('.af-modal').getAnimations().map(a => a.finished)));
     };
     const checkLayout = async name => {
       const overflow = await page.evaluate(() => Array.from(document.querySelectorAll(
-        'html,#affinityOverlay,.af-modal,.af-header,#affinityBody,.af-board,.af-toolbar,.af-grid,.af-group,#affinityEditor[open]'
+        'html,#affinityOverlay,.af-modal,.af-header,#affinityBody,.af-board,.af-toolbar,.af-grid,.af-group,.af-group-usage,.af-group-limits,#affinityEditor[open]'
       )).filter(el => el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().right > innerWidth + 1)
         .map(el => [el.id || el.className, el.scrollWidth, el.clientWidth]));
       if (out) await page.screenshot({ path: path.join(out, name + '.png') });
@@ -99,6 +111,12 @@ async function verify() {
     await page.setViewport({ width: 1440, height: 960 });
     await open();
     assert.equal(await page.$$eval('.af-group', groups => groups.length), targets.length);
+    assert.equal(await page.$eval('.af-donut b', el => Number(el.textContent)), details.length + unassigned.length);
+    const limits = i => page.$eval(`.af-group:nth-child(${i + 1}) .af-group-limits`, el => el.innerText);
+    assert.match(await limits(0), /5\/5[\s\S]*并发上限\s*3[\s\S]*\+11.5/);
+    assert.match(await limits(1), /-7.4/);
+    assert.match(await limits(12), /1\/0/);
+    assert.match(await limits(13), /0\/5[\s\S]*—/);
     for (const theme of ['dark', 'claude', 'light']) {
       await page.evaluate(theme => applyTheme(theme), theme);
       await checkLayout(theme);
@@ -159,6 +177,7 @@ async function verify() {
     await save('/affinity/recompute', {});
     await click('[data-af=rules]');
     assert.match(await page.$eval('#affinityEditor', el => el.innerText), /完成自动分配/);
+    assert.match(await page.$eval('#affinityEditor', el => el.innerText), /并发上限/);
     await page.keyboard.press('Escape');
     await page.waitForSelector('#affinityEditor[open]', { hidden: true });
     await click('[data-tab=shared]');
@@ -170,6 +189,7 @@ async function verify() {
     await click('[data-af=cancel]');
     assert.equal(writes.length, 4);
     await click('[data-tab=today]');
+    assert.equal(await page.$eval('.af-index-title span', el => el.textContent), '今日 Tokens');
     assert.equal(await page.$$eval('.af-person', els => els.length),
       details.concat(unassigned).filter(v => v.todayTokens > 0).length);
     assert.ok(await page.$(`.af-grid [data-group="${targets[11].name}"] .af-free`));
@@ -198,6 +218,7 @@ async function verify() {
     assert.equal(await page.$eval('[data-tab=today]', el => el.getAttribute('aria-pressed')), 'true');
 
     await click('[data-af=jump]:first-child');
+    assert.equal(await page.$eval('.af-index-title span', el => el.textContent), '日均 Tokens');
     await click(row + ' .af-user');
     await page.select('#afTarget', targets[2].name);
     confirmNext = true;
@@ -209,6 +230,26 @@ async function verify() {
     await click(row + ' [data-af=pin]');
     await save('/affinity/pin', { ip, account: null });
     await verifyBinding(0, false);
+
+    await page.type('.af-search input', details[2].ip);
+    const sameIP = () => page.$$eval('.af-person', els => els.map(el => el.dataset.key));
+    // 输入的 IP 还可能是 192.0.2.30 的前缀，检查两个独立访客均可见。
+    for (const key of ['user:123', 'user:124']) assert.ok((await sameIP()).includes(key));
+    await page.keyboard.press('Escape');
+    await page.type('.af-search input', '203.0.113.123');
+    assert.deepEqual(await sameIP(), ['user:123']);
+    await page.keyboard.press('Escape');
+    const employee = '.af-person[data-key="user:123"]';
+    await drag(employee, '.af-index button:nth-child(13)', targets[12]);
+    assert.match(await page.$eval('#affinityEditor', el => el.innerText), /203\.0\.113\.123/);
+    assert.match(await page.$eval('#affinityEditor', el => el.innerText), /备选/);
+    await risk(/自动名额/);
+    await save('/affinity/pin', { key: 'user:123', account: targets[12].name, confirmRisk: true });
+    assert.equal(await page.$eval('.af-person.af-focus', el => el.dataset.key), 'user:123');
+    assert.equal(details[3].account, targets[0].name);
+    await click(employee + ' [data-af=pin]');
+    await save('/affinity/pin', { key: 'user:123', account: null });
+    assert.equal(details[2].account, targets[0].name);
 
     const priority = '.af-group:nth-child(12) [data-af=priority]';
     await click(priority);
@@ -261,7 +302,7 @@ async function verify() {
     await page.setViewport({ width: 320, height: 650, isMobile: true, hasTouch: true });
     await checkLayout('narrow');
     assert.deepEqual(errors, []);
-    console.log('通过亲和看板验证（拖放、风险确认、今日访客、今日优先、解除固定、重排、失败回退、三主题与手机布局）');
+    console.log('通过亲和看板验证（同出口员工、多 IP 搜索、旧绑定、动态名额、并发和周水位、拖放、风险确认、今日访客、今日优先、解除固定、重排、失败回退、三主题与手机布局）');
   } finally {
     await browser?.close();
     server.close();

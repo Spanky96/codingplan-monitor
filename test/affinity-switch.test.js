@@ -72,43 +72,44 @@ test('lows join the least-loaded group regardless of tier instead of piling onto
 
 test('bindings carry ordered fallbacks by usage headroom; paced accounts are excluded', () => {
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
-    assert.deepEqual(plan.bindings['192.168.0.11'], ['glm4-徐松健', 'glm6-冯磊', 'glm9-张军2'],
-        '主位 + 两个备选,备选按周余量画像排序');
+    assert.deepEqual(plan.bindings['192.168.0.11'], ['glm4-徐松健', 'glm9-张军2', 'glm6-冯磊'],
+        '容量相同时首个备选优先选择主位实际负载更低的组');
     const paced = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW,
         pacedNames: new Set(['glm4-徐松健']) });
     assert.equal(paced.bindings['192.168.0.11'][0], 'glm6-冯磊', '配速账号让出主位');
     assert.ok(!paced.bindings['192.168.0.11'].includes('glm4-徐松健'), '配速账号不出现在备选');
 });
 
-test('switch promotes the first fallback with headroom when the primary runs over the waterline', () => {
+test('满主位时轻重对调，不将两个主用户合到同一账号', () => {
     const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
     const waterlines = new Map([
-        ['glm4-徐松健', { aheadPct: 15 }],
-        ['glm6-冯磊', { aheadPct: -5 }],
-        ['glm9-张军2', { aheadPct: -2 }]
+        ['glm4-徐松健', { aheadPct: 15, weeklyUsed: 60 }],
+        ['glm6-冯磊', { aheadPct: -5, weeklyUsed: 42 }],
+        ['glm9-张军2', { aheadPct: -2, weeklyUsed: 30 }]
     ]);
-    const result = affinity.computeSwitches({ bindings: plan.bindings, details: plan.details, waterlines,
-        switches: {}, pins: {}, pacedNames: new Set(), marginPP: 10, now: NOW });
-    assert.deepEqual(result.changes, [{ ip: '192.168.0.11', from: 'glm4-徐松健', to: 'glm6-冯磊' }],
-        '只有超水位的 glm4 主访客切换');
-    assert.deepEqual(result.bindings['192.168.0.11'], ['glm6-冯磊', 'glm4-徐松健', 'glm9-张军2'], '切换=把备选提到首位');
-    assert.equal(result.switches['192.168.0.11'].to, 'glm6-冯磊');
+    const result = affinity.computeSwitches({ ...plan, waterlines, now: NOW });
+    assert.deepEqual(result.changes, [
+        { ip: '192.168.0.13', from: 'glm9-张军2', to: 'glm4-徐松健' },
+        { ip: '192.168.0.11', from: 'glm4-徐松健', to: 'glm9-张军2' }
+    ]);
+    assert.deepEqual(result.bindings['192.168.0.11'], ['glm9-张军2', 'glm4-徐松健', 'glm6-冯磊']);
+    const high = plan.details.filter(d => d.highUsage);
+    assert.equal(new Set(high.map(d => result.bindings[d.ip][0])).size, 3);
+    assert.equal(affinity.computeSwitches({ ...plan, waterlines, now: NOW,
+        pins: { '192.168.0.13': 'glm9-张军2', '192.168.0.12': 'glm6-冯磊' } }).changes.length, 0);
 });
 
 test('a switch locks the visitor for the rest of the day and unlocks next day', () => {
-    const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
-    const over = new Map([['glm4-徐松健', { aheadPct: 15 }], ['glm6-冯磊', { aheadPct: -5 }], ['glm9-张军2', { aheadPct: -2 }]]);
-    const first = affinity.computeSwitches({ bindings: plan.bindings, details: plan.details, waterlines: over,
-        switches: {}, pins: {}, pacedNames: new Set(), marginPP: 10, now: NOW });
-    const worse = new Map([['glm4-徐松健', { aheadPct: 20 }], ['glm6-冯磊', { aheadPct: 12 }], ['glm9-张军2', { aheadPct: -2 }]]);
-    const sameDay = affinity.computeSwitches({ bindings: first.bindings, details: plan.details, waterlines: worse,
-        switches: first.switches, pins: {}, pacedNames: new Set(), marginPP: 10, now: NOW + 3 * HOUR });
-    assert.ok(!sameDay.changes.some(c => c.ip === '192.168.0.11'), '甲当天已切换,新主位即使超水位也不再切');
-    assert.ok(sameDay.changes.some(c => c.ip === '192.168.0.12'), '当天未切换过的乙正常顺延');
-    const nextDay = affinity.computeSwitches({ bindings: sameDay.bindings, details: plan.details, waterlines: worse,
-        switches: sameDay.switches, pins: {}, pacedNames: new Set(), marginPP: 10, now: NOW + DAY });
-    assert.deepEqual(nextDay.changes.map(c => c.ip), ['192.168.0.11'],
-        '次日甲解锁,继续顺延到有余量的备选');
+    const bindings = { '192.168.0.11': ['a', 'b', 'c'], '192.168.0.12': ['d', 'e'] };
+    const over = new Map([['a', { aheadPct: 15 }], ['b', { aheadPct: -5 }], ['c', { aheadPct: -2 }]]);
+    const first = affinity.computeSwitches({ bindings, waterlines: over, now: NOW });
+    assert.equal(first.bindings['192.168.0.11'][0], 'b');
+    const worse = new Map([...over, ['b', { aheadPct: 12 }], ['d', { aheadPct: 14 }], ['e', { aheadPct: -3 }]]);
+    const sameDay = affinity.computeSwitches({ ...first, waterlines: worse, now: NOW + 3 * HOUR });
+    assert.deepEqual(sameDay.changes.map(c => c.ip), ['192.168.0.12']);
+    const nextDay = affinity.computeSwitches({ ...sameDay, waterlines: worse, now: NOW + DAY });
+    assert.deepEqual(nextDay.changes.map(c => c.ip), ['192.168.0.11']);
+    assert.equal(nextDay.bindings['192.168.0.11'][0], 'c');
 });
 
 test('no switch when fallbacks are over water, unknown, or the primary waterline is unknown', () => {
@@ -124,7 +125,7 @@ test('no switch when fallbacks are over water, unknown, or the primary waterline
 });
 
 test('pinned visitors never auto-switch; paced fallbacks are skipped', () => {
-    const plan = affinity.computeAssignment({ snapshot: snapshot(), accounts: accounts(), now: NOW });
+    const plan = { bindings: { '192.168.0.11': ['glm4-徐松健', 'glm6-冯磊', 'glm9-张军2'] } };
     const waterlines = new Map([
         ['glm4-徐松健', { aheadPct: 15 }], ['glm6-冯磊', { aheadPct: -5 }], ['glm9-张军2', { aheadPct: -2 }]
     ]);
@@ -197,7 +198,7 @@ test('one switch-in per account per day prevents convergence onto a single spare
     const waterlines = new Map([
         ['glm4-徐松健', { aheadPct: 15, weeklyUsed: 70 }],
         ['glm6-冯磊', { aheadPct: -5, weeklyUsed: 30 }],
-        ['glm9-张军2', { aheadPct: 3, weeklyUsed: 60 }]
+        ['glm9-张军2', { aheadPct: 13, weeklyUsed: 60 }]
     ]);
     // 甲乙的主位都超水位,唯一的空余备选都是 glm6:只有先到的甲切入,乙保持原位。
     const bindings = {
@@ -220,56 +221,59 @@ test('nearly exhausted accounts do not count as spare switch targets', () => {
     assert.equal(result.changes.length, 0, 'glm6 虽未超前但周用量 88%,余量是虚的,不作为切换目标');
 });
 
-test('recompute applies waterline switches from scheduler rows and locks them for the day', async () => {
+test('重排保留各自主位，不把超水位账号的轻主用户切入重负载组', async () => {
     fs.writeFileSync(process.env.ACCOUNTS_FILE, JSON.stringify({ accounts: accounts() }));
-    snapshotPayload = { ips: snapshot().ips };
-    // 周窗口还剩 72h → 理论水位 57.1%。画像排序 glm9(30) > glm6(40) > glm4(70,超
-    // 前 12.9pp 靠边):甲→glm9、乙→glm6、丙锚到超水位的 glm4 后立即切换。
-    const resetAt = Date.now() + 72 * HOUR;
+    snapshotPayload = snapshot();
     fs.writeFileSync(process.env.SCHEDULER_STATE_FILE, JSON.stringify({ plan: { rows: [
-        { name: 'glm4-徐松健', weeklyUsed: 70, weeklyResetAt: resetAt },
-        { name: 'glm6-冯磊', weeklyUsed: 40, weeklyResetAt: resetAt },
-        { name: 'glm9-张军2', weeklyUsed: 30, weeklyResetAt: resetAt }
+        { name: 'glm4-徐松健', weeklyUsed: 70, weeklyPace: { workAheadPct: 15 } },
+        { name: 'glm6-冯磊', weeklyUsed: 40, weeklyPace: { workAheadPct: -5 } },
+        { name: 'glm9-张军2', weeklyUsed: 30, weeklyPace: { workAheadPct: -8 } }
     ] } }));
     pushedBodies = [];
-    const result = await affinity.recompute({ force: true });
-    assert.equal(result.plan.bindings['192.168.0.11'][0], 'glm9-张军2', '画像:最重主用户落在余量最大的 glm9');
-    assert.equal(result.plan.bindings['192.168.0.12'][0], 'glm6-冯磊', '乙锚定余量第二的 glm6');
-    assert.equal(result.plan.bindings['192.168.0.13'][0], 'glm9-张军2', '丙锚到超水位的 glm4 后切到有空余的 glm9');
-    assert.equal(result.plan.details.find(d => d.ip === '192.168.0.13').account, 'glm9-张军2', '明细同步到新首选');
-    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    assert.equal(state.switches['192.168.0.13'].to, 'glm9-张军2', '切换记录持久化');
-    const body = pushedBodies.find(b => b.url.endsWith('/api/smart-scheduling/affinity'));
-    assert.deepEqual(body.body.bindings['192.168.0.13'], result.plan.bindings['192.168.0.13'], '推送的是切换后的列表');
-
-    const again = await affinity.recompute({ force: true });
-    assert.equal(again.plan.bindings['192.168.0.13'][0], 'glm9-张军2', '同日重排保留切换结果');
+    const { plan } = await affinity.recompute({ force: true });
+    assert.equal(plan.bindings['192.168.0.11'][0], 'glm9-张军2');
+    assert.equal(plan.bindings['192.168.0.12'][0], 'glm6-冯磊');
+    assert.equal(plan.bindings['192.168.0.13'][0], 'glm4-徐松健');
+    assert.deepEqual(JSON.parse(fs.readFileSync(stateFile)).switches, {});
+    assert.deepEqual(pushedBodies.at(-1).body.bindings, plan.bindings);
 });
 
 test('standalone switch check reorders bindings and pushes without a full rebalance', async () => {
-    // 上一用例留下的状态:丙当日已切换锁定在 glm9,甲锚定 glm6。清掉全部切换戳后
-    // 把 glm6 推超水位:switchCheck 只动甲(切到 glm9),乙锚定 glm4 超水位但 glm9
-    // 已被当日切入而不再收人,保持原位。
-    const seeded = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    seeded.switches = {};
-    fs.writeFileSync(stateFile, JSON.stringify(seeded));
-    const resetAt = Date.now() + 72 * HOUR;
+    fs.writeFileSync(process.env.ACCOUNTS_FILE, JSON.stringify({ accounts: accounts() }));
+    snapshotPayload = snapshot();
+    const current = affinity.computeAssignment({ snapshot: snapshotPayload, accounts: accounts(), now: NOW });
+    fs.writeFileSync(stateFile, JSON.stringify({ current }));
     fs.writeFileSync(process.env.SCHEDULER_STATE_FILE, JSON.stringify({ plan: { rows: [
-        { name: 'glm4-徐松健', weeklyUsed: 70, weeklyResetAt: resetAt },
-        { name: 'glm6-冯磊', weeklyUsed: 68, weeklyResetAt: resetAt },
-        { name: 'glm9-张军2', weeklyUsed: 30, weeklyResetAt: resetAt }
+        { name: 'glm4-徐松健', weeklyUsed: 70, weeklyPace: { workAheadPct: 15 } },
+        { name: 'glm6-冯磊', weeklyUsed: 40, weeklyPace: { workAheadPct: -5 } },
+        { name: 'glm9-张军2', weeklyUsed: 30, weeklyPace: { workAheadPct: -8 } }
     ] } }));
     pushedBodies = [];
     const check = await affinity.switchCheck();
     assert.equal(check.changed, true);
     const after = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    assert.equal(after.current.bindings['192.168.0.11'][0], 'glm9-张军2', '甲的主位 glm6 超水位,切到有余量的 glm9');
-    assert.equal(after.switches['192.168.0.11'].from, 'glm6-冯磊');
-    assert.ok(after.history.some(h => /水位切换/.test(h.note)), '切换进历史记录');
-    const body = pushedBodies.find(b => b.url.endsWith('/api/smart-scheduling/affinity'));
-    assert.deepEqual(body.body.bindings, after.current.bindings, '推送与状态一致');
-    const idle = await affinity.switchCheck();
-    assert.equal(idle.changed, false, '无切换时不再推送');
+    assert.equal(after.current.bindings['192.168.0.11'][0], 'glm9-张军2');
+    assert.equal(after.switches['192.168.0.11'].from, 'glm4-徐松健');
+    assert.equal(after.switches['192.168.0.13'].from, 'glm9-张军2');
+    for (const d of after.current.details) {
+        assert.deepEqual(after.current.bindings[d.ip], [d.account, ...d.fallbacks]);
+    }
+    assert.ok(after.history.some(h => /水位切换/.test(h.note)));
+    assert.deepEqual(pushedBodies.at(-1).body.bindings, after.current.bindings);
+    assert.equal((await affinity.switchCheck()).changed, false);
+    assert.equal(pushedBodies.length, 1);
+    const rebuilt = await affinity.recompute({force:true});
+    assert.equal(rebuilt.plan.bindings['192.168.0.11'][0], 'glm9-张军2');
+    assert.equal(rebuilt.plan.bindings['192.168.0.13'][0], 'glm4-徐松健');
+});
+
+test('巡检不能超过编组上限，跳过无有效水位、5h 紧张或零容量的备选', () => {
+    const waterlines = new Map([['a',{aheadPct:12}],['b',{aheadPct:-7}],['c',{aheadPct:NaN}],
+        ['d',{aheadPct:-7,shortUsed:90}],['e',{aheadPct:-7,concurrency:0}],['f',{aheadPct:-3}]]);
+    const bindings = { first:['a','b','c','d','e','f'] };
+    for (let i = 0; i < 5; ++i) bindings['other'+i] = ['b'];
+    const result = affinity.computeSwitches({bindings,waterlines,now:NOW});
+    assert.deepEqual(result.changes,[{ip:'first',from:'a',to:'f'}]);
 });
 
 test('overview exposes switch tunables and stamps', async () => {

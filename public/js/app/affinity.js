@@ -1,4 +1,4 @@
-// 账号亲和看板。访客按 IP 区分，拖放与点选走同一个确认流程。
+// 员工可共用出口，也可跨 IP 登录。旧版和未识别员工的访客仍按 IP 区分。
 'use strict';
 
 const affinityView = (function () {
@@ -20,7 +20,11 @@ const affinityView = (function () {
   const time = value => value ? formatTime(value) : '—';
   const high = v => v.highUsage ?? (v.role === 'high');
   const pinned = v => v.role === 'pinned';
-  const label = v => v.label || v.primaryUser?.username || v.primaryUser?.email || v.ip;
+  const visitorKey = v => v.key || v.ip;
+  const employee = v => visitorKey(v)?.startsWith('user:');
+  const staffLabel = v => employee(v) ? '员工 #' + visitorKey(v).slice(5) : '';
+  const addresses = v => [...new Set([v.ip, ...(v.ips || [])].filter(Boolean))];
+  const label = v => v.label || v.primaryUser?.username || v.primaryUser?.email || visitorKey(v);
   const tokens = value => {
     const n = Number(value) || 0;
     for (const [unit, divisor] of [['B', 1e9], ['M', 1e6], ['K', 1e3]]) {
@@ -30,10 +34,11 @@ const affinityView = (function () {
   };
 
   let state, groups, visitors, session, editing, todayChange, dragged, hoverTarget, noticeTimer, priorityTimer;
-  // 默认落在「今日活跃」:调整分组看今天真实发生的用量,分配算法看 7 天日均。
   let tab = 'today', query = '', saving = false;
   const valid = ticket => ticket != null && ticket === session && isCurrentAdminSession(ticket) && isAdmin();
   const maxSize = () => state.config.maxCohort;
+  const autoSize = group => group.cohortLimit ?? (group.quotaPaced ? 0 : maxSize());
+  const otherPins = (v, group) => group.people.filter(p => visitorKey(p) !== visitorKey(v) && pinned(p));
   const canEdit = v => state.relayConfigured && (v.account || v.eligible || v.manualEligible);
   const beijing = value => new Date(value).toLocaleString('zh-CN', {
     timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
@@ -57,7 +62,7 @@ const affinityView = (function () {
     state = data;
     const details = data.current?.details || [];
     const unassigned = data.current?.unassigned || [];
-    visitors = new Map([...details, ...unassigned].map(v => [v.ip, v]));
+    visitors = new Map([...details, ...unassigned].map(v => [visitorKey(v), v]));
     groups = new Map();
     for (const target of data.targets || []) groups.set(target.name, { ...target, people: [], daily: 0, today: 0 });
     for (const v of details) {
@@ -70,13 +75,12 @@ const affinityView = (function () {
     }
   }
 
-  // 当前口径下分组的汇总用量:今日 tab 看真实今日,其余看 7 天日均。
+  // 今日活跃显示当日用量，其他页签显示统计窗口内的日均。
   const groupMetric = g => tab === 'today' ? g.today : g.daily;
 
   function targetIssue(v, group) {
     if (!group || group.tier === 'retired') return '账号已停用';
-    const otherPins = group.people.filter(p => p.ip !== v.ip && pinned(p));
-    if (otherPins.length >= maxSize()) return '组内已全部固定';
+    if (otherPins(v, group).length >= maxSize()) return '已达手动固定上限';
     return '';
   }
 
@@ -85,7 +89,12 @@ const affinityView = (function () {
     const early = v.manualEligible && !v.eligible;
     if (early) risks.push('该访客尚未达到自动分配的活跃度要求。');
     if ((high(v) || early) && group.tier !== 'clean') risks.push(`将访客分到${tiers[group.tier]}账号可能增加风控风险。`);
-    if (high(v) && group.people.some(p => p.ip !== v.ip && pinned(p) && high(p))) {
+    const pins = otherPins(v, group);
+    if (group.quotaPaced) risks.push('该账号正在降低周用量，可能需要排队。');
+    if (pins.length >= autoSize(group)) {
+      risks.push(`固定后将超过该组的自动名额（${autoSize(group)}），手动固定上限为 ${maxSize()}。`);
+    }
+    if (high(v) && pins.some(high)) {
       risks.push('该组已固定其他主用户，集中用量可能加快额度消耗。');
     }
     return risks.join('');
@@ -99,10 +108,10 @@ const affinityView = (function () {
     const total = list.length || 1;
     const maximum = Math.max(1, ...[...groups.values()].map(groupMetric));
     const legend = [['自动分配', auto], ['手动固定', fixed], ['共享池', shared]];
-    return `<aside class="af-aside">
+    return `<aside class="af-aside" data-today="${tab === 'today'}">
       <div class="af-overview">
         <div class="af-donut" style="--auto:${auto * 100 / total}%;--bound:${(auto + fixed) * 100 / total}%">
-          <b>${list.length}</b><span>访客 IP</span>
+          <b>${list.length}</b><span>访客总数</span>
         </div>
         <div class="af-legend">${legend.map(([title, n]) => `<div>${title}<b>${n}</b></div>`).join('')}</div>
       </div>
@@ -121,20 +130,23 @@ const affinityView = (function () {
     const name = label(v);
     const initial = Array.from(name === v.ip ? '访' : name)[0].toUpperCase();
     const active = canEdit(v);
-    const fallbackNote = v.account && v.fallbacks?.length ? `\n备选顺序:${v.fallbacks.join(' → ')}` : '';
-    const switchNote = v.switchedToday ? `\n今日已因水位切换到 ${v.account},次日恢复算法顺序` : '';
-    const title = `${name} · ${v.ip}\n今日 ${tokens(v.todayTokens)} · 日均 ${tokens(v.dailyTokens)} Tokens\n${v.reason || ''}${fallbackNote}${switchNote}`;
+    const ips = addresses(v);
+    const identity = staffLabel(v);
+    const location = [identity, ips[0], ips.length > 1 && '+' + (ips.length - 1)].filter(Boolean).join(' · ');
+    const fallbackNote = v.account && v.fallbacks?.length ? `\n备选顺序 ${v.fallbacks.join(' → ')}` : '';
+    const switchNote = v.switchedToday ? `\n今日已因水位切换到 ${v.account}` : '';
+    const title = `${name} · ${identity || '按 IP 绑定'} · ${ips.join('、')}\n今日 ${tokens(v.todayTokens)} · 日均 ${tokens(v.dailyTokens)} Tokens\n${v.reason || ''}${fallbackNote}${switchNote}`;
     const main = high(v) ? `<span class="af-high" title="高用量主用户" aria-label="高用量主用户">${icon('crown')}</span>` : '';
     const switched = v.switchedToday ? `<span class="af-switch" title="今日已因水位切换" aria-label="今日已切换">${icon('clock')}</span>` : '';
-    return `<div class="af-person${pinned(v) ? ' af-pinned' : ''}" data-ip="${text(v.ip)}" draggable="${!!active}" title="${text(title)}">
+    return `<div class="af-person${pinned(v) ? ' af-pinned' : ''}" data-key="${text(visitorKey(v))}" data-ip="${text(v.ip)}" draggable="${!!active}" title="${text(title)}">
       <button data-af="edit" class="af-user"${active ? ' draggable="true"' : ' disabled'}>
         <span class="af-handle">${active ? icon('grip') : ''}</span>
         <span class="af-avatar af-tone-${name.codePointAt(0) % 5}">${text(initial)}</span>
         <span class="af-identity"><span><b class="af-ellipsis">${text(name === v.ip ? '访客' : name)}</b>${main}${switched}</span>
-          <code class="af-ellipsis">${text(v.ip)}</code></span>
+          <code class="af-ellipsis">${text(location)}</code></span>
         <span class="af-usage">${tokens(tab === 'today' ? v.todayTokens : v.dailyTokens)}</span>
       </button>
-      ${active ? `<button class="af-pin" data-af="pin" aria-label="${pinned(v) ? '解除固定' : '固定账号'} ${text(v.ip)}"
+      ${active ? `<button class="af-pin" data-af="pin" aria-label="${pinned(v) ? '解除固定' : '固定账号'} ${text(name)} ${text(visitorKey(v))}"
         title="${pinned(v) ? '解除固定' : '固定账号'}">${icon('pin')}</button>` : ''}
       ${!v.account ? `<div class="af-reason">${text(v.reason)}</div>` : ''}
     </div>`;
@@ -142,9 +154,13 @@ const affinityView = (function () {
 
   function groupHTML(g, visible) {
     const size = g.people.length;
-    const slots = maxSize();
+    const slots = autoSize(g);
     const filled = Math.min(100, size * 100 / (slots || 1));
-    const unavailable = g.tier === 'retired' ? '账号已停用' : g.people.filter(pinned).length >= slots ? '组内已全部固定' : '';
+    const unavailable = g.tier === 'retired' ? '账号已停用' : g.people.filter(pinned).length >= maxSize() ? '已达手动固定上限' : '';
+    const pct = value => Number.isFinite(value) ? +value.toFixed(1) + '%' : '—';
+    const lead = Number.isFinite(g.aheadPct) ? +g.aheadPct.toFixed(1) : null;
+    const delta = lead == null ? '—' : (lead > 0 ? '+' : '') + lead + ' pp';
+    const limitTip = `已绑定 ${size} 人，自动名额 ${slots} 人，手动固定上限 ${maxSize()} 人`;
     const active = state.todayPriority?.account === g.name;
     const priority = g.tier === 'retired' ? '' : `<button class="af-priority" data-af="priority" aria-pressed="${active}"
       title="${active ? '取消今日优先' : '今日优先使用'} ${text(g.name)}"
@@ -155,12 +171,20 @@ const affinityView = (function () {
       <div class="af-group-title">
         <h4 class="af-ellipsis" title="${text(g.name)}">${text(g.name)}</h4>
         <span class="af-tier af-${g.tier}">${tiers[g.tier]}</span>
-        <span class="af-capacity" title="已绑定 ${size} 个 IP，编组上限 ${slots}">
-          <i style="--slots:${Math.max(1, slots)};--filled:${filled}%"></i>${size}/${slots}
-        </span>
         ${priority}
       </div>
-      <div class="af-group-usage" title="今日真实用量与 7 天日均">今 <b>${tokens(g.today)}</b> · 均 <b>${tokens(g.daily)}</b></div>
+      <div class="af-group-limits">
+        <span class="af-capacity${size > slots ? ' af-excess' : ''}" title="${limitTip}" aria-label="${limitTip}">
+          ${g.quotaPaced ? '配速中' : '已绑'} <b>${size}/${slots}</b>
+          <i style="--slots:${Math.max(1, slots)};--filled:${filled}%"></i>
+        </span>
+        <span>并发上限 <b>${text(g.concurrency ?? '—')}</b></span>
+        <span title="周已用比例减去工作时间理论水位，正值表示超前，单位为百分点" class="${lead > state.config.switchMarginPP ? 'af-excess' : ''}">周偏差 <b>${delta}</b></span>
+      </div>
+      <div class="af-group-usage">
+        <span title="组内访客今日与近 ${state.config.windowDays} 天日均 Tokens">今日 <b>${tokens(g.today)}</b> · 日均 <b>${tokens(g.daily)}</b></span>
+        <span title="账号 5 小时和每周已用额度">5h <b>${pct(g.shortUsed)}</b> · 周 <b>${pct(g.weeklyUsed)}</b></span>
+      </div>
       ${visible.map(visitorHTML).join('') || `<div class="af-free">${unavailable || icon('plus') + ' 拖入访客以固定'}</div>`}
     </section>`;
   }
@@ -169,13 +193,15 @@ const affinityView = (function () {
     const grid = body.querySelector('.af-grid');
     const term = query.trim().toLowerCase();
     const matches = value => String(value).toLowerCase().includes(term);
-    const matchVisitor = v => matches(label(v)) || matches(v.ip);
+    const matchVisitor = v => matches(label(v)) || matches(visitorKey(v)) || matches(staffLabel(v)) || addresses(v).some(matches);
     const shared = tab === 'shared';
     const today = tab === 'today';
     const visibleOnTab = v => today ? v.todayTokens > 0 : tab !== 'pins' || pinned(v);
     const unassigned = (state.current?.unassigned || []).filter(v => visibleOnTab(v) && matchVisitor(v));
     grid.classList.toggle('af-shared', shared);
     grid.classList.toggle('af-today', today);
+    const aside = body.querySelector('.af-aside');
+    if (aside.dataset.today !== String(today)) aside.outerHTML = summaryHTML();
     body.querySelector('.af-unit').textContent = today ? '今日 Tokens' : '日均 Tokens';
     if (shared) {
       grid.innerHTML = unassigned.map(visitorHTML).join('');
@@ -232,7 +258,7 @@ const affinityView = (function () {
     }, Math.max(0, priority.expiresAt - Date.now()));
     return `<div class="af-priority-banner" role="status">${icon('clock')}
       <div><b>今日优先 · ${text(priority.account)}</b> 北京时间 ${beijing(priority.expiresAt)} 自动恢复
-        <p>新旧会话均优先使用该账号，默认绑定保留。额度耗尽或账号不可用时自动回退。</p></div>
+        <p>默认绑定保留。达到并发上限、额度耗尽或账号不可用时自动回退。</p></div>
       <button class="af-btn" data-af="priority" ${!state.relayConfigured || state.todayPriorityError ? 'disabled' : ''}>取消优先</button>
     </div>`;
   }
@@ -255,7 +281,7 @@ const affinityView = (function () {
       ${alerts.map(a => `<div class="af-alert" role="alert">${text(a)}</div>`).join('')}
       <div class="af-toolbar">
         <div class="af-tabs">${tabs.map(([id, title, n]) => `<button data-af="tab" data-tab="${id}">${title}<b>${n}</b></button>`).join('')}</div>
-        <label class="af-search">${icon('search')}<input type="search" value="${text(query)}" placeholder="搜索账号、访客或 IP" aria-label="搜索账号、访客或 IP"></label>
+        <label class="af-search">${icon('search')}<input type="search" value="${text(query)}" placeholder="搜索账号、员工或 IP" aria-label="搜索账号、员工或 IP"></label>
       </div>
       <div class="af-tips"><span class="af-hint"></span>
         <span class="af-high">${icon('crown')}主用户</span><span class="af-fixed">${icon('pin')}已固定</span>
@@ -288,8 +314,8 @@ const affinityView = (function () {
     showDialog('设为今日优先', `<div class="af-info"><b>${text(name)}</b>　<span class="af-tier af-${tier}">${tiers[tier]}</span>
       <p>立即生效，至北京时间明天 00:00 自动恢复。</p></div>
       ${current ? `<p>将替换当前优先账号 <strong>${text(current)}</strong>。</p>` : ''}
-      <p>所有可用该账号的请求都会优先使用它，包括新访客和已有会话。默认分组和手动固定保持不变。</p>
-      <p class="af-preview">额度耗尽、模型不匹配或账号不可用时，自动回退到常规调度。</p>
+      <p>符合条件的请求会优先尝试该账号。默认分组和手动固定保持不变。</p>
+      <p class="af-preview">达到并发上限、额度耗尽、模型不匹配或账号不可用时，自动回退到常规调度。</p>
       ${tier !== 'clean' ? `<p class="af-warning">此账号处于${tiers[tier]}状态，集中用量可能增加风控风险。</p>` : ''}`,
       '确认今日优先', name);
   }
@@ -301,17 +327,17 @@ const affinityView = (function () {
       `<li><time>${time(h.at)}</time>${text(h.note)}</li>`).join('');
     const switchedToday = [...visitors.values()].filter(v => v.switchedToday).length;
     showDialog('分配规则与记录', `<div class="af-rules">
-      <p>最近 ${cfg.windowDays} 天访问至少 ${cfg.minVisits} 次，且首次访问已满 24 小时的 IP 参与自动分配。管理员可在确认后提前固定。${cfg.companyPrefixes.length ? '限定网段 ' + text(cfg.companyPrefixes.join('、')) : '不限制网段。'}</p>
-      <p>按日均用量排名，每个开放账号各分配一位主用户(按周余量画像排序、已超水位的靠边，不看风控档位)，日均门槛为 ${tokens(cfg.highDailyTokens)} Tokens。每组最多 ${cfg.maxCohort} 个 IP，优先保留手动固定。</p>
-      <p>每位访客绑定首选 + ${cfg.fallbacks} 个备选。首选账号周用量超出理论水位 ${cfg.switchMarginPP} 个百分点且备选有余量时自动切换，当日锁定、次日恢复；每 ${cfg.switchCheckMinutes} 分钟巡检一次。</p>
-      <p>新会话优先使用亲和账号。命中亲和时不受账号并发上限限制，仍受用户并发、额度和上游限流约束。账号不可用时，按备选顺序尝试，最后改用共享池。</p>
-      <p>今日优先仅对适用的请求生效，优先于默认分组和已有会话。北京时间次日零点自动恢复默认调度，可随时取消。</p>
+      <p><b>识别访客</b>　同一 IP 下的员工按中转用户分别分组，同一员工跨 IP 合并。未识别的访客和原有 IP 固定仍按 IP 处理。最近 ${cfg.windowDays} 天访问至少 ${cfg.minVisits} 次，且首次访问已满 24 小时即可参与。管理员可确认后提前固定。${cfg.companyPrefixes.length ? '限定网段 ' + text(cfg.companyPrefixes.join('、')) : '不限制网段。'}</p>
+      <p><b>分配名额</b>　结合历史日均、今日 Tokens 和请求量评估负载，按账号 5 小时和每周剩余额度、周水位和并发上限分组。每个账号自动分配至多一位高用量主用户，优先保留手动固定。</p>
+      <p><b>已绑 / 自动名额</b>　已绑人数包含手动固定。超过自动名额需确认，每组最多固定 ${cfg.maxCohort} 人。并发上限限制同时处理的请求数。</p>
+      <p><b>周偏差</b>　周已用比例减去工作时间理论水位，单位为百分点（pp）。偏差大于 ${cfg.switchMarginPP} 个百分点时，巡检会检查备选是否有余量。自动切换当天优先保留新首选，手动固定不自动切换。</p>
+      <p><b>请求调度</b>　新会话优先尝试亲和账号。满载或不可用时，依次尝试最多 ${cfg.fallbacks} 个备选，再回退到共享池。已有会话可能沿用原账号。今日优先也受并发上限约束，北京时间次日零点失效。</p>
       <dl><dt>自动重排</dt><dd>${state.autoEnabled ? '每 ' + state.intervalHours + ' 小时' : '已关闭'}</dd>
         <dt>水位巡检</dt><dd>${state.switchCheck?.autoEnabled ? '每 ' + state.switchCheck.intervalMinutes + ' 分钟' : '已关闭'}${state.switchCheck?.lastError ? ' · ' + text(state.switchCheck.lastError) : ''}</dd>
         <dt>今日已切换</dt><dd>${switchedToday} 位</dd>
         <dt>上次运行</dt><dd>${time(state.lastRunAt)}</dd><dt>下次运行</dt><dd>${time(state.nextRunAt)}</dd>
         <dt>上次推送</dt><dd>${time(state.lastPushedAt)}</dd></dl>
-      ${dropped.length ? `<h5>已失效的固定</h5>${dropped.map(p => `<p>${text(p.ip)} · ${text(p.account)} · ${text(p.reason)}</p>`).join('')}` : ''}
+      ${dropped.length ? `<h5>已失效的固定</h5>${dropped.map(p => `<p>${text(visitorKey(p))} · ${text(p.account)} · ${text(p.reason)}</p>`).join('')}` : ''}
       <h5>最近变更</h5><ul>${history || '<li>暂无记录</li>'}</ul></div>`);
   }
 
@@ -330,18 +356,18 @@ const affinityView = (function () {
     riskPanel.querySelector('input').checked = false;
     save.disabled = blocked || !!risk;
     save.textContent = auto ? '解除固定' : same ? '固定到当前账号' : '确认并固定';
-    let message = '重排时保留该绑定。' + (state.todayPriority ? '' : '已有会话继续使用原账号。');
-    if (auto) message = '该 IP 将恢复自动分配，首选账号可能保持不变。';
+    let message = '重排时保留该绑定。已有会话可能沿用原账号。';
+    if (auto) message = '该访客将恢复自动分配，首选账号可能保持不变。';
     else if (!group) message = '请选择一个可用账号。';
     else if (issue) message = issue;
     else if (same && pinned(editing)) message = '已固定到此账号，可选择其他账号或恢复自动分配。';
-    else if (high(editing) && group.people.some(p => p.ip !== editing.ip && !pinned(p) && high(p))) {
+    else if (high(editing) && group.people.some(p => visitorKey(p) !== visitorKey(editing) && !pinned(p) && high(p))) {
       message = '该组原主用户将重新分配。新绑定会在重排时保留。';
-    } else if (!same && group.people.length >= maxSize()) {
-      message = '目标组已满，一位自动分配的访客将让位，可能转入共享池。';
+    } else if (!same && group.people.length >= autoSize(group) && group.people.some(v => !pinned(v))) {
+      message = '目标组自动名额已满，自动分配的访客可能换组或转入共享池。';
     }
     if (!blocked && state.todayPriority) message += '今日仍优先使用 ' + state.todayPriority.account + '。';
-    editor.querySelector('.af-preview').textContent = message;
+    editor.querySelector('.af-preview[aria-live]').textContent = message;
     editor.querySelector('.af-error').textContent = '';
   }
 
@@ -350,13 +376,14 @@ const affinityView = (function () {
     editing = v;
     const options = [...groups.values()].map(g => {
       const issue = targetIssue(v, g);
-      return `<option value="${text(g.name)}"${issue ? ' disabled' : ''}>${text(g.name)} · ${g.people.length}/${maxSize()} · ${issue || tiers[g.tier]}</option>`;
+      return `<option value="${text(g.name)}"${issue ? ' disabled' : ''}>${text(g.name)} · ${g.people.length}/${autoSize(g)} · ${issue || tiers[g.tier]}</option>`;
     }).join('');
-    showDialog('修改亲和绑定', `<div class="af-info"><b>${text(label(v))}</b><code>${text(v.ip)}</code>
+    showDialog('修改亲和绑定', `<div class="af-info"><b>${text(label(v))}</b><code>${text(staffLabel(v) || '按 IP 绑定')}</code>
+      <p>${addresses(v).map(text).join('、')}</p>
       <p>今日 ${tokens(v.todayTokens)}　日均 ${tokens(v.dailyTokens)} Tokens　${Number(v.requests) || 0} 次请求</p></div>
       <p>当前账号　<strong>${text(v.account || '共享池')}</strong> · ${pinned(v) ? '手动固定' : v.switchedToday ? '今日已水位切换' : v.account ? '自动分配' : '未绑定'}</p>
-      ${v.fallbacks?.length ? `<p class="af-preview">备选顺序:${v.fallbacks.map(text).join(' → ')}(首选超水位或不可用时顺延)</p>` : ''}
-      <label for="afTarget">首选账号</label>
+      ${v.fallbacks?.length ? `<p class="af-preview">当前备选　${v.fallbacks.map(text).join(' → ')}</p>` : ''}
+      <label for="afTarget">首选账号（已绑 / 自动名额）</label>
       <select id="afTarget"><option value=""${pinned(v) ? '' : ' disabled'}>${pinned(v) ? '恢复自动分配' : '选择目标账号'}</option>${options}</select>
       <p class="af-preview" aria-live="polite"></p>
       <div class="af-risk af-warning" hidden><p id="afRiskText"></p>
@@ -374,13 +401,13 @@ const affinityView = (function () {
     noticeTimer = setTimeout(() => { notice.textContent = ''; }, 3600);
   }
 
-  function jump(name, ip) {
-    if (!ip || tab !== 'today' || !visitors.get(ip)?.todayTokens) tab = 'all';
+  function jump(name, key) {
+    if (!key || tab !== 'today' || !visitors.get(key)?.todayTokens) tab = 'all';
     query = '';
     body.querySelector('input').value = '';
     drawGrid();
     const find = (attr, value) => [...body.querySelectorAll(`.af-grid [data-${attr}]`)].find(el => el.dataset[attr] === value);
-    const el = ip ? find('ip', ip) : find('group', name);
+    const el = key ? find('key', key) : find('group', name);
     if (el) {
       el.scrollIntoView({ block: 'nearest' });
       el.classList.add('af-focus');
@@ -394,7 +421,8 @@ const affinityView = (function () {
     const visitor = editing;
     const target = editor.querySelector('#afTarget')?.value;
     const today = todayChange !== undefined;
-    const payload = today ? { account: todayChange } : visitor ? { ip: visitor.ip, account: target || null } : {};
+    const payload = today ? { account: todayChange } : visitor
+      ? { [employee(visitor) ? 'key' : 'ip']: visitorKey(visitor), account: target || null } : {};
     if (visitor && editor.querySelector('#afConfirmRisk').checked) payload.confirmRisk = true;
     const submit = editor.querySelector('[data-af="save"]');
     if (submit.disabled) return;
@@ -421,8 +449,8 @@ const affinityView = (function () {
     editor.close();
     await load(ticket, true);
     if (!valid(ticket) || !state) return;
-    const current = visitor && visitors.get(visitor.ip);
-    if (current?.account) jump(current.account, current.ip);
+    const current = visitor && visitors.get(visitorKey(visitor));
+    if (current?.account) jump(current.account, visitorKey(current));
     if (today) message(payload.account ? '今日优先使用 ' + payload.account : '已取消今日优先');
     else message(visitor ? (target ? '已固定到 ' + target : '已恢复自动分配') : '已重新分配并推送');
   }
@@ -436,9 +464,9 @@ const affinityView = (function () {
   }
 
   body.addEventListener('dragstart', ev => {
-    const row = ev.target.closest('[data-ip]');
+    const row = ev.target.closest('[data-key]');
     if (!row || !valid(session)) return;
-    const v = visitors.get(row.dataset.ip);
+    const v = visitors.get(row.dataset.key);
     if (!canEdit(v)) return;
     dragged = v;
     ev.dataTransfer.effectAllowed = 'move';
@@ -521,12 +549,12 @@ const affinityView = (function () {
       drawGrid();
     }
     if (action === 'edit' || action === 'pin') {
-      const visitor = visitors.get(el.closest('[data-ip]').dataset.ip);
+      const visitor = visitors.get(el.closest('[data-key]').dataset.key);
       showEdit(visitor, action === 'pin' && pinned(visitor) ? null : visitor.account);
     }
     if (action === 'recompute') {
       editing = null;
-      showDialog('重新分配账号', '<p>将按最新用量、账号周余量与风控状态重新分组并推送到中转站。有效的手动固定会保留；今日已水位切换的访客保持当前首选，其余自动分配的访客可能更换账号。</p>', '确认重新分配');
+      showDialog('重新分配账号', '<p>按最新访客用量、请求量、账号剩余额度和并发上限重新分组并推送到中转站。有效的手动固定会保留，自动分配的访客可能更换首选账号。</p>', '确认重新分配');
     }
     if (action === 'save') save();
   });
@@ -562,7 +590,7 @@ const affinityView = (function () {
     todayChange = undefined;
     saving = false;
     query = '';
-    tab = 'all';
+    tab = 'today';
     body.innerHTML = '';
     if (restoreFocus) document.getElementById('affinityBtn').focus();
   }

@@ -39,8 +39,8 @@ module.exports = function(app) {
 
     app.post('/api/affinity/pin', jsonParser, checkAuth, async function(req, res) {
         try {
-            var { ip, account, confirmRisk } = req.body || {};
-            var result = await affinity.setPin(typeof ip === 'string' ? ip.trim() : ip, account, confirmRisk);
+            const { ip, key = ip, account, confirmRisk } = req.body || {};
+            const result = await affinity.setPin(typeof key === 'string' ? key.trim() : key, account, confirmRisk);
             res.json({ success: true, pinned: !!account, changed: result.changed, pushed: result.pushed, summary: result.plan.summary });
         } catch (err) {
             res.status(err instanceof affinity.PinError ? err.statusCode : 500).json({

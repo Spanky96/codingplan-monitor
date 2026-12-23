@@ -1,54 +1,54 @@
 ---
 name: adjust-affinity
-description: 查看或调整智谱账号的「访客 IP → 首选账号」亲和分配:看当前规则、重算推送、固定/解绑某个 IP、改聚类阈值、查历史与失败原因
+description: 查看或调整智谱亲情账号分组，核对员工首选与备选、并发上限、工作水位及失效固定，重算推送或手动改绑
 ---
 
 # 账号亲和调整
 
-用户说「看亲和/调整亲和/固定某个 IP/重新分配」等时按本流程操作。亲和 = 监控端(glm-usage)按「公司 IP + 用量聚类 + 账号周用量画像」为中转站访客(来源 IP)指派有序账号列表 `[首选, 备选…]`,中转站按请求来源 IP 顺序路由(首选不可用时顺延备选,最后共享池)。
+用户说「看亲情号、调整亲和、重新分配、固定员工、检查并发」时使用。监控端按员工真实用量计算有序首选及备选，中转站逐请求校验并发、额度和可用性。区分编组人数与请求并发。
 
-## 背景与文件
+## 先看什么
 
-- 分配大脑:`src/api/affinity.js`(computeAssignment 纯函数 + recompute 编排);自动重排默认每 24h(`AFFINITY_REBALANCE_HOURS`,0 关闭)。
-- **主位铺开与用量优先(2026-12-22,用户明确:分配基于用量,不看账号是否「干净」)**:高用量主用户名额覆盖全部开放账号(配速/冻结除外),排序只看用量画像——超水位账号靠边、周余量大(`weeklyUsed` 低)的优先,**风控档位不参与排序**;低用量访客全局按组内负载最轻凑组。档位优先会把负载挤向少数干净号:既浪费快耗尽账号的额度,也把干净号喂成下一个被风控的(12-22 glm12/13 事件)。
-- **多级候选与水位切换(2026-12-22)**:每访客 `bindings[ip] = [首选, …备选]`(`AFFINITY_FALLBACKS`,默认 2);巡检(默认 60 分钟,`AFFINITY_SWITCH_CHECK_MINUTES`)发现首选周用量超出理论水位 `AFFINITY_SWITCH_MARGIN_PP`(默认 10pp,与调度配速同单位)且某备选「确有空余」时,把备选提到首位并推送。**空余 = aheadPct ≤ 0 且 weeklyUsed < 85**(快烧完的号余量是虚的);**同一账号每天只接收一次切入**(防聚集:12-22 glm12/13 超水位后四大用量曾全部涌向唯一空余的 sunso);主位放置同样避开超水位账号。**当日已切换的访客锁定到次日**(重排也保留,`state.switches`);pinned 访客不自动切;水位未知的账号不参与判定。水位数据:调度计划行优先,计划外账号(如 glm12/13)走用量缓存现算。手动触发:`POST /api/affinity/switch-check`。
-- **周额度配速联动(2026-12-21)**:调度器因周额度超前把并发压到承接槽位的账号(plan 行 `quotaPaced: true`)不再接收自动绑定也不进备选;管理员 pin 仍可用但需确认风险。若发现某账号「在 targets 里带 quotaPaced 却仍被绑定」,先查 `scheduler-state.json` 的 plan.rows 再看是否 pin。
-- 状态:`data/affinity-state.json`(线上在服务器 `/home/lwroot0/codingplan-monitor/data/affinity-state.json`)——`current`(当前分配+每个绑定的 reason/fallbacks)、`history`(最近 50 次变更)、`pins`(管理员固定)、`switches`(当日切换记录)。
-- 中转站执行:网关选号 Layer 1.4 按请求 IP 查 settings 表 `user_account_affinity`(JSON `{IP: [账号名前缀]}` 有序列表,硬条件不过才顺延),由监控端经 `POST /api/smart-scheduling/affinity`(X-Scheduler-Token)推送。
-- 数据源:中转站 `GET /api/ip-usage-snapshot`(ACTIVITY_SNAPSHOT_TOKEN 门禁,usage_logs 按 ip_address 聚合)。**tokens 只计 input+output**(2026-12-22 起,中转站 `usage_log_repo_ip_usage.go`):缓存读写在 agent 负载中占大头但几乎不耗周额度,计入会让用量虚高约一个数量级、分组失真。
-
-## 查看当前分配
-
-优先读线上状态(生产 = lwai-dev,`ssh lwai-dev`):
+1. 查看管理员 `GET /api/affinity`（实时用量）及中转站 `GET /api/weight-snapshot`（渠道容量）。不要输出密码、API Key 或快照令牌。生产环境可通过下列只读方式在容器内完成鉴权。
 
 ```sh
-ssh lwai-dev "cat /home/lwroot0/codingplan-monitor/data/affinity-state.json" | python3 -m json.tool
+ssh lwai-dev 'docker exec -i codingplan-monitor node' <<'JS'
+(async () => {
+  const r = await fetch("http://localhost:8886/api/affinity", {
+    headers: {"X-Auth-Password": process.env.ADMIN_PASSWORD}
+  });
+  if (!r.ok) throw Error("HTTP " + r.status);
+  const v = await r.json(), c = v.current;
+  console.log(c?.summary, {employeeUsage:c?.employeeUsage, usageUpdatedAt:v.usageUpdatedAt,
+    todayPriority:v.todayPriority, lastRunAt:v.lastRunAt, lastError:v.lastError, switchCheck:v.switchCheck});
+  for (const t of v.targets) {
+    const people = (c?.details || []).filter(d => d.account === t.name);
+    console.log(t.name, people.length, "/", t.cohortLimit, "并发", t.concurrency, "周偏差", t.aheadPct,
+      "主用户", people.filter(p=>p.highUsage).length, "固定", people.filter(p=>p.role==="pinned").length,
+      "今日", people.reduce((n,p)=>n+p.todayTokens,0));
+  }
+})();
+JS
 ```
 
-或走 API(需要管理员密码,从服务器容器读:`docker exec codingplan-monitor sh -c 'echo $ADMIN_PASSWORD'`):
+2. 监控卡片 `15|3` 表示匹配渠道的当前并发和配置容量。并发由中转站抢槽限制，和每组绑定人数分开。先核对中转站版本、今日优先、在途旧请求、托管计划和实际下发的并发。上限下调后在途流自然结束。不能把中转站配置值当作官方公告值。未托管账号也参与亲和，并发取实际中转渠道。
+3. 查看 `current.employeeUsage`。员工快照来自 `/api/ip-usage-snapshot?by_user=1&account_ids=…`，按智谱个人订阅渠道筛选。只有 `employee_usage=true` 才能使用每个出口的全量用户，旧版截取前 8 人，按原 IP 模式兼容。已迁移后遇到快照降级或缺失渠道范围，保留上次方案。统计 input + output，不计缓存。
+4. 核对同出口是否多人、同一员工是否跨 IP。员工主键为 `key=user:123`，`ip` 仅显示最近地址，`ips` 为合并的出口。限定公司网段时只推送 `user:123@10.0.0.1` 等命中的精确地址。旧 IP 固定覆盖整个出口，解除后恢复按人分组。多人共用同一个中转用户 ID 仍只算一人。
+5. 汇报各组已绑人数 / 自动名额、主用户、固定、备选、今日与日均用量、超水位及未绑定原因。看板默认「今日活跃」。组用量统计员工需求，临时分流后会和实际账号消耗不同。保存位置为 `data/affinity-state.json`，含 `current`、`pins`、`switches` 和最近 50 次 `history`。
 
-```sh
-curl -s -H "X-Auth-Password: <密码>" http://192.168.0.20:8886/api/affinity | python3 -m json.tool
-```
+## 分配与切换
 
-汇报时按账号分组:谁固定(pinned)、谁是高用量主用户(high)、谁凑同(low)、各自备选顺序、谁未绑定及原因、上次重排/巡检时间与错误、今日已切换名单。亲和页默认「今日活跃」tab,分组头同时显示今日真实用量与 7 天日均。
+- `src/api/affinity-balance.js` 负责按员工合并、需求排序、自动名额和有序备选，`src/api/affinity.js` 负责画像采集、固定、巡检及推送。需求为 70% Token 份额加 30% 请求份额，日均叠加今日信号，避免凌晨少量请求主导全天。自动分组每个开放账号至多一个主用户，先保留固定，再按接入后的相对负载分配。旧组与最佳候选负载相差不超过 15% 时可优先保留。
+- 账号容量取套餐系数、并发、5 小时和周余量、工作周偏差。周偏差按北京时间工作日 08–18 时的 `workAheadPct` 计算。计划外账号用用量缓存计算。不同计量单位不能直接相加。配速、暂停、耗尽和零容量账号不接自动绑定或备选。自动名额随容量收紧，管理员超自动名额须确认，仍受编组硬上限和实际并发限制。
+- 各员工备选按预期回退负载分散。巡检只向有明确水位且不超前、5h 和周用量均未达 85% 的备选切入。若已有主用户，只能与明显更轻的非固定主用户对调，且最高相对负载下降。水位切换按北京时间一天一人一次、一个账号一次切入，固定不自动切换。开启自动重排时巡检还修正主位冲突、名额超限和无效备选。具体规则见 `docs/smart-scheduling.md`。
+- `lwsub2api/backend/internal/service/gateway_scheduling.go` 处理请求。新会话优先亲和，原有粘性会话优先延续可用账号。首选满后按备选、共享池顺延，因满载临时分流不覆盖粘性。今日优先也受并发、模型、权限、额度及限流约束。
 
 ## 常用操作
 
-1. **立即重新分配**:ssh 到服务器 `curl -X POST -H "X-Auth-Password: <密码>" http://192.168.0.20:8886/api/affinity/recompute`;或本地改完代码部署后自动跑。推送前需要 `SCHEDULER_SYNC_TOKEN` 两端一致(生产已配)。
-2. **手动水位巡检**(不重排编组,只按当前水位调整首选顺序):`curl -X POST -H "X-Auth-Password: <密码>" http://192.168.0.20:8886/api/affinity/switch-check`。
-3. **固定/解绑 IP**(固定在重排与切换时保留):
-
-```sh
-curl -X POST -H "X-Auth-Password: <密码>" -H 'Content-Type: application/json' \
-  -d '{"ip":"192.168.0.101","account":"glm4-徐松健"}' http://192.168.0.20:8886/api/affinity/pin
-# 解绑: account 传 null
-```
-
-   固定到被冻结/已移除的账号会被丢弃并在 `droppedPins` 里说明原因;操作前先看该账号风控等级(`curl -H "X-Auth-Password: <密码>" http://192.168.0.20:8886/api/risk`)。
-
-4. **改聚类阈值**:都是 env,在服务器 `/home/lwroot0/codingplan-monitor/.env`(以容器内实际为准)设置后 `docker compose up -d`(监控目录):`AFFINITY_HIGH_DAILY_TOKENS`(高用量地板阈值,默认 20000 日均;主位名额=开放账号数)、`AFFINITY_MAX_COHORT`(每账号编组上限,默认 5)、`AFFINITY_FALLBACKS`(备选数量,默认 2,含首选上限 8)、`AFFINITY_SWITCH_MARGIN_PP`(切换水位阈值,默认 10pp)、`AFFINITY_SWITCH_CHECK_MINUTES`(巡检周期,默认 60,0 关闭)、`AFFINITY_COMPANY_IP_PREFIXES`(公司出口网段前缀,逗号分隔,默认空=不过滤;访客走公网域名时出口是运营商 IP,别乱配)、`AFFINITY_MIN_VISITS`(最小访问次数,默认 5)、`AFFINITY_WINDOW_DAYS`(统计窗口,默认 7)、`AFFINITY_REBALANCE_HOURS`(重排间隔,默认 24,0 关闭)。
-5. **改分配算法本身**:改 `src/api/affinity.js` 的 `computeAssignment`/`computeSwitches`(纯函数,`test/affinity*.test.js` 有覆盖),按 glm-usage 仓库流程:TDD → `npm test` → commit → 部署(见下)。
+1. 管理员 `POST /api/affinity/recompute` 全面重算并推送。`POST /api/affinity/switch-check` 立即巡检。两者共用写队列，确认回执后提交本地状态。
+2. `POST /api/affinity/pin` 传 `{"key":"user:123","account":"目标账号全名"}`，解除固定传 `account: null`。用页面返回的员工键，不用出口 IP 代替员工。旧 IP 固定仍支持 `{"ip":"10.0.0.1","account":null}`。遇到 `requiresRiskConfirmation` 先核对风险。失效固定见 `droppedPins`。
+3. 自动编组硬上限 `AFFINITY_MAX_COHORT=5`，主用户 Token 门槛 `AFFINITY_HIGH_DAILY_TOKENS=20000`，备选数 `AFFINITY_FALLBACKS=2`，切换阈值 `AFFINITY_SWITCH_MARGIN_PP=10`，巡检 `AFFINITY_SWITCH_CHECK_MINUTES=60`，重排 `AFFINITY_REBALANCE_HOURS=24`。窗口、活跃度和网段配置见 `.env.example`。调整请求并发请用智能调度或未托管账号的中转站并发设置。
+4. 改动先写测试，监控端执行 `npm test` 和 `node scripts/verify-affinity-ui.js`，中转站 backend 执行 `go test -tags=unit ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository -run 'Affinity|IPUsageSnapshot|StickyWriteback|TodayPriority'`。分别提交，涉及上线先说明影响，先中转站后监控端。
 
 ## 部署(生产 = lwai-dev,本机严禁 docker)
 
@@ -57,13 +57,13 @@ git push origin main                                    # 本仓库 origin = git
 ssh lwai-dev "cd /home/lwroot0/codingplan-monitor && env http_proxy=http://yangyimingdeMac-mini.local:7897 https_proxy=http://yangyimingdeMac-mini.local:7897 git pull --ff-only && nohup docker compose up -d --build > /tmp/monitor-build.log 2>&1 & "
 ```
 
-验证:`ssh lwai-dev "curl -s http://localhost:8886/api/affinity -H 'X-Auth-Password: <密码>' | head -c 400"` 与中转站侧 `docker logs sub2api --tail 200 2>&1 | grep affinity`。
+验证时复用上文只读查询，并检查中转站侧 `docker logs sub2api --tail 200 2>&1 | grep affinity`。
 
 中转站侧改动(如口径调整)走 lwsub2api 仓库流程:本地 commit → push origin → 服务器 `git pull` + 重建 sub2api 容器。
 
 ## 红线
 
 - 涉及生产的推送/部署先向用户复述要做什么再执行。
-- **分配只按用量与周余量排序,不按风控档位**(2026-12-22 用户明确);冻结(risk ≥4)账号仍硬性不参与,配速(quotaPaced)账号不接新绑定。每账号至多一位高用量主用户。
+- **不按风控档位排序**。冻结或封禁账号不参与，配速账号不接自动绑定。自动分配每账号至多一位主用户。
 - 不要直接改中转站 settings 里的 `user_account_affinity` 手工 JSON,下次自动重排会覆盖;要持久调整用固定(pin)或改阈值/算法。
 - 水位切换只在水位数据可见时生效:计划行缺失且用量缓存拉不到的账号不参与判定(宁可不动,不可盲切)。
